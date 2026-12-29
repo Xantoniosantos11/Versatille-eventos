@@ -1425,6 +1425,7 @@ async function openNewSale(){
       </div>
 
       <button id="confirmSale" class="primary" type="button">Confirmar venda</button>
+      <p id="saleSubmitStatus" class="success" role="status" aria-live="polite"></p>
       <p id="saleSubmitError" class="error"></p>
     </div>
 
@@ -1645,6 +1646,8 @@ function renderSaleCart(){
   if(!saleState.cart.length){
     cart.innerHTML = `<div class="empty muted">Nenhum item adicionado ao pedido.</div>`;
     totalEl.textContent = formatMoney(0);
+    renderSaleProductGrid();
+    renderCartBar();
     return;
   }
 
@@ -1767,6 +1770,8 @@ function renderSplitPaymentSummary() {
 async function confirmSale(){
   const error = document.getElementById("saleSubmitError");
   error.textContent = "";
+  const statusEl = document.getElementById("saleSubmitStatus");
+  if(statusEl) statusEl.textContent = "";
 
   if(saleState.submissionBlocked){
     error.textContent = "O resultado da tentativa anterior é incerto. Não reenvie nesta sessão; confira Minhas vendas e peça ao ADM para verificar o evento antes de qualquer nova tentativa.";
@@ -1852,25 +1857,26 @@ async function confirmSale(){
 
     const saleId = typeof data === "string" ? data : data?.id;
 
-    // A venda já foi gravada pela RPC. Confirmação, limpeza e reabilitação
-    // dos botões vêm primeiro; impressão é efeito colateral posterior e
-    // nunca pode bloquear nem desfazer esse sucesso.
+    // A venda já foi gravada pela RPC. Sucesso inline não-bloqueante,
+    // carrinho/barra zerados e grade recarregada com o estoque novo vêm
+    // primeiro; impressão é efeito colateral posterior em background e
+    // sua falha nunca aparece como erro da venda.
     saleState.cart = [];
     saleState.splitPayments = [];
     renderSaleCart();
     renderSplitPayments();
+    const statusEl = document.getElementById("saleSubmitStatus");
+    if(statusEl) statusEl.textContent = "Venda registrada com sucesso! Pedido registrado.";
     error.textContent = "";
-    alert(`Venda registrada com sucesso!${saleId ? `\nPedido registrado.` : ""}`);
+    try{ await loadSaleProducts(); }catch(refreshErr){ console.warn("refresh stock after sale:",refreshErr); }
+    renderSaleCart();
     if(saleId && window.currentProfileRole==="VENDEDOR"){
       printSaleOriginal(saleId).then(printed=>{
-        if(printed==="AUDIT_FAILED_AFTER_PRINT"){
-          error.textContent="Venda registrada. A auditoria da ficha falhou; não repita a impressão e chame o ADM.";
-        }else if(printed===false){
-          error.textContent="Venda registrada. Não foi possível preparar a ficha de impressão.";
+        if(printed===false || printed==="AUDIT_FAILED_AFTER_PRINT"){
+          console.warn("printSaleOriginal background failed:",printed);
         }
       }).catch(err=>{
-        console.error("printSaleOriginal background:",err);
-        error.textContent="Venda registrada. Não foi possível preparar a ficha de impressão.";
+        console.warn("printSaleOriginal background:",err);
       });
     }
 
@@ -2710,7 +2716,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=28",
+          "./service-worker.js?v=29",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
