@@ -1431,7 +1431,7 @@ async function openNewSale(){
 
     <div id="saleCartBar" class="cart-bar hidden">
       <div class="cart-bar-info">
-        <div id="saleCartBarItems" class="cart-bar-items">Nenhum item ainda</div>
+        <div id="saleCartBarItems" class="cart-bar-items">0 item(ns) no pedido</div>
         <div id="saleCartBarTotal" class="cart-bar-total">R$ 0,00</div>
       </div>
       <button id="saleCartBarConfirm" class="primary" type="button">Confirmar</button>
@@ -1574,9 +1574,28 @@ function renderCartBar(){
   const total=getSaleTotal();
   const count=saleState.cart.reduce((a,i)=>a+Number(i.quantity||0),0);
   totalEl.textContent=formatMoney(total);
-  itemsEl.textContent=count?`${count} item(ns) no pedido`:"Nenhum item ainda";
+  itemsEl.textContent=`${count} item(ns) no pedido`;
   bar.classList.toggle("hidden",!saleState.cart.length);
   document.body.classList.toggle("sale-page-has-cartbar",saleState.cart.length>0);
+}
+
+async function refreshSaleStockAfterSale(state, grid){
+  try{
+    const result=await withTimeout(
+      supabaseClient.from("event_stock").select("product_id,current_quantity,minimum_quantity").eq("event_id",state.event.id),
+      8000,"Atualizar estoque"
+    );
+    if(saleState!==state || document.getElementById("saleProductGrid")!==grid) return;
+    if(result.error) throw result.error;
+    state.stockByProduct=Object.fromEntries((result.data||[]).map(x=>[x.product_id,{current:Number(x.current_quantity),minimum:Number(x.minimum_quantity)}]));
+    state.stockLoaded=true;
+    renderSaleProductGrid();
+  }catch(err){
+    if(saleState!==state || document.getElementById("saleProductGrid")!==grid) return;
+    console.warn("refresh stock after sale:",err);
+    const formError=document.getElementById("saleFormError");
+    if(formError) formError.textContent="Venda registrada. Não foi possível atualizar o estoque. Atualize a tela antes de registrar outra venda.";
+  }
 }
 
 function addItemToSale(){
@@ -1857,19 +1876,17 @@ async function confirmSale(){
 
     const saleId = typeof data === "string" ? data : data?.id;
 
-    // A venda já foi gravada pela RPC. Sucesso inline não-bloqueante,
-    // carrinho/barra zerados e grade recarregada com o estoque novo vêm
-    // primeiro; impressão é efeito colateral posterior em background e
-    // sua falha nunca aparece como erro da venda.
+    // A venda já foi gravada. A atualização do estoque e a impressão
+    // não podem atrasar a confirmação nem a reabilitação dos botões.
     saleState.cart = [];
     saleState.splitPayments = [];
+    saleState.stockLoaded = false;
+    saleState.stockByProduct = {};
     renderSaleCart();
     renderSplitPayments();
-    const statusEl = document.getElementById("saleSubmitStatus");
     if(statusEl) statusEl.textContent = "Venda registrada com sucesso! Pedido registrado.";
     error.textContent = "";
-    try{ await loadSaleProducts(); }catch(refreshErr){ console.warn("refresh stock after sale:",refreshErr); }
-    renderSaleCart();
+    refreshSaleStockAfterSale(saleState,document.getElementById("saleProductGrid"));
     if(saleId && window.currentProfileRole==="VENDEDOR"){
       printSaleOriginal(saleId).then(printed=>{
         if(printed===false || printed==="AUDIT_FAILED_AFTER_PRINT"){
@@ -2716,7 +2733,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=29",
+          "./service-worker.js?v=30",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
