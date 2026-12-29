@@ -308,6 +308,11 @@ async function init(){
   else showLogin();
 
   supabaseClient.auth.onAuthStateChange(async (event, session)=>{
+    if(session?.access_token){
+      // Sem setAuth, postgres_changes roda como anon e as policies de
+      // authenticated filtram tudo silenciosamente (nenhum evento chega).
+      try{ await supabaseClient.realtime?.setAuth?.(session.access_token); }catch(err){ console.warn("Realtime setAuth:",err); }
+    }
     if(session) await loadProfile(session.user);
     else showLogin();
   });
@@ -2763,7 +2768,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=31",
+          "./service-worker.js?v=32",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
@@ -2862,6 +2867,12 @@ function subscribeEventRealtime(eventId){
   unsubscribeEventRealtime();
   if(!eventId || !supabaseClient?.channel) return;
   try{
+    // Garante o token da sessão neste socket (login/refresh já chamam setAuth;
+    // aqui cobre subscribe feito antes do auth state ou após troca de perfil).
+    supabaseClient.auth?.getSession?.().then(({data})=>{
+      const token=data?.session?.access_token;
+      if(token) return supabaseClient.realtime?.setAuth?.(token);
+    }).catch(err=>console.warn("Realtime setAuth (subscribe):",err));
     versatilleRealtimeChannel=supabaseClient
       .channel(`versatille-event-${eventId}`)
       .on("postgres_changes",{event:"INSERT",schema:"public",table:"sales",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
@@ -2878,14 +2889,48 @@ function unsubscribeEventRealtime(){
   versatilleRealtimeChannel=null;
 }
 async function refreshCurrentModule(){
-  // Refaz a leitura da tela atual sem perder o rascunho da venda do garçom.
+  // Refaz a leitura da tela atual sem perder o rascunho da venda do garçom:
+  // na Nova venda, só o estoque é renovado (grade), carrinho fica intacto.
   const section=window.__versatilleCurrentSection;
-  if(!section || section==="sale") return;
+  if(!section) return;
+  if(section==="sale"){ await refreshSaleStockFromRealtime(); return; }
   if(section==="reports" && document.getElementById("reportEventSelect")?.value) await loadEventReport();
   else if(section==="stock") await loadStockForSelectedEvent();
   else if(section==="mySales") await loadMySales();
   else if(section==="organizationDashboard") await loadOrganizationEventData();
   if(window.currentProfileRole==="ADM") loadAdmKpis();
+}
+
+let saleStockRefreshInFlight=null;
+async function refreshSaleStockFromRealtime(){
+  // Estoque da grade na sessão do garçom: atualiza números sem tocar no
+  // carrinho/rascunho. Guarda por referência de estado e de nó da grade
+  // (mesma proteção do refresh pós-venda) e coalesce disparos em rajada.
+  const state=saleState;
+  const grid=document.getElementById("saleProductGrid");
+  if(!state?.event?.id || !grid || !supabaseClient) return;
+  if(saleStockRefreshInFlight) return saleStockRefreshInFlight;
+  saleStockRefreshInFlight=(async()=>{
+    try{
+      const result=await withTimeout(
+        supabaseClient.from("event_stock").select("product_id,current_quantity,minimum_quantity").eq("event_id",state.event.id),
+        8000,"Atualizar estoque"
+      );
+      if(saleState!==state || document.getElementById("saleProductGrid")!==grid) return;
+      if(result.error) throw result.error;
+      state.stockByProduct=Object.fromEntries((result.data||[]).map(x=>[x.product_id,{current:Number(x.current_quantity),minimum:Number(x.minimum_quantity)}]));
+      state.stockLoaded=true;
+      renderSaleProductGrid();
+    }catch(err){
+      if(saleState!==state || document.getElementById("saleProductGrid")!==grid) return;
+      console.warn("refresh stock realtime:",err);
+      const formError=document.getElementById("saleFormError");
+      if(formError) formError.textContent="Estoque atualizado em outra sessão. Atualize a tela antes de registrar a venda.";
+    }finally{
+      saleStockRefreshInFlight=null;
+    }
+  })();
+  return saleStockRefreshInFlight;
 }
 
 
