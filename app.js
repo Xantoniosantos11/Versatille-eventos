@@ -210,9 +210,9 @@ const loginForm = document.getElementById("loginForm");
 const loginError = document.getElementById("loginError");
 const logoutBtn = document.getElementById("logoutBtn");
 const userInfo = document.getElementById("userInfo");
-const roleBadge = document.getElementById("roleBadge");
-const panelTitle = document.getElementById("panelTitle");
-const panelSubtitle = document.getElementById("panelSubtitle");
+let roleBadge = document.getElementById("roleBadge");
+let panelTitle = document.getElementById("panelTitle");
+let panelSubtitle = document.getElementById("panelSubtitle");
 let admArea = document.getElementById("admArea");
 let sellerArea = document.getElementById("sellerArea");
 let organizationArea = document.getElementById("organizationArea");
@@ -239,20 +239,28 @@ function clearSessionUi(){
   resetOrganizationState();
   document.body.classList.remove("sale-page-has-cartbar");
   if(dashboardContent) dashboardContent.innerHTML = initialDashboardHtml;
+  // Restaurar o HTML inicial destrói e recria os nós dentro de .content:
+  // todas as refs para esses nós precisam ser recapturadas, senão o
+  // loadProfile seguinte escreve em elementos órfãos (fora do DOM) e o
+  // cabeçalho visível fica preso em "Bem-vindo / Carregando...".
   admArea = document.getElementById("admArea");
   sellerArea = document.getElementById("sellerArea");
   organizationArea = document.getElementById("organizationArea");
   statusText = document.getElementById("statusText");
   statusDot = document.querySelector(".dot");
+  panelTitle = document.getElementById("panelTitle");
+  panelSubtitle = document.getElementById("panelSubtitle");
+  roleBadge = document.getElementById("roleBadge");
+  if(roleBadge) roleBadge.textContent = "...";
   admArea?.classList.add("hidden");
   sellerArea?.classList.add("hidden");
   organizationArea?.classList.add("hidden");
   userInfo.textContent = "";
-  roleBadge.textContent = "...";
-  panelTitle.textContent = "Bem-vindo";
-  panelSubtitle.textContent = "Carregando...";
+  if(panelTitle) panelTitle.textContent = "Bem-vindo";
+  if(panelSubtitle) panelSubtitle.textContent = "Carregando...";
   document.getElementById("admKpis")?.replaceChildren();
   renderBottomNav(null);
+  setStatus("Conectado ao Supabase", true);
 }
 function sectionAllowedForRole(section, role){
   if(role === "ADM") return ["events","products","stock","users","reports"].includes(section);
@@ -2343,16 +2351,27 @@ async function openOrganizationDashboard(){
 async function loadOrganizationEvents(){
   const select = document.getElementById("organizationEventSelect");
   const list = document.getElementById("organizationDashboardList");
+  if(!select || !list) return;
 
-  const {data, error} = await supabaseClient
-    .from("event_access")
-    .select("event_id,active,events(id,name,event_date,location,status)")
-    .eq("user_id", (await supabaseClient.auth.getUser()).data.user?.id)
-    .eq("active", true);
+  let data, error;
+  try{
+    const userId = (await withTimeout(supabaseClient.auth.getUser(), 8000, "Identificar usuário")).data.user?.id;
+    const result = await withTimeout(
+      supabaseClient
+        .from("event_access")
+        .select("event_id,active,events(id,name,event_date,location,status)")
+        .eq("user_id", userId)
+        .eq("active", true),
+      10000, "Carregar eventos"
+    );
+    data = result.data; error = result.error;
+  }catch(err){
+    data = null; error = err;
+  }
 
   if(error){
     select.innerHTML = `<option value="">Erro</option>`;
-    list.innerHTML = `<div class="card error">Não foi possível carregar os eventos: ${escapeHtml(error.message)}</div>`;
+    list.innerHTML = `<div class="card error">Não foi possível carregar os eventos: ${escapeHtml(error.message || "tempo esgotado")}. Toque em "Atualizar dados" para tentar de novo.</div>`;
     return;
   }
 
@@ -2420,13 +2439,24 @@ async function loadOrganizationEventData(){
     p_event_id: eventId
   });
 
-  const [eventR, salesR, stockR, movementsR, sellersR, sellerNamesR] =
-    await Promise.all([eventPromise,salesPromise,stockPromise,movementsPromise,sellersPromise,sellerNamesPromise]);
+  let results;
+  try{
+    results = await withTimeout(
+      Promise.all([eventPromise,salesPromise,stockPromise,movementsPromise,sellersPromise,sellerNamesPromise]),
+      12000, "Carregar dados do painel"
+    );
+  }catch(err){
+    if(document.getElementById("organizationDashboardList") === list){
+      list.innerHTML = `<div class="card error">Não foi possível carregar o painel: ${escapeHtml(err.message || "tempo esgotado")}. Toque em "Atualizar dados" para tentar de novo.</div>`;
+    }
+    return;
+  }
+  const [eventR, salesR, stockR, movementsR, sellersR, sellerNamesR] = results;
 
   const firstError = [eventR,salesR,stockR,movementsR,sellersR,sellerNamesR].find(r => r.error);
   if(firstError){
     list.innerHTML =
-      `<div class="card error">Não foi possível carregar o painel: ${escapeHtml(firstError.error.message)}</div>`;
+      `<div class="card error">Não foi possível carregar o painel: ${escapeHtml(firstError.error.message)}. Toque em "Atualizar dados" para tentar de novo.</div>`;
     return;
   }
 
@@ -2733,7 +2763,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=30",
+          "./service-worker.js?v=31",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
