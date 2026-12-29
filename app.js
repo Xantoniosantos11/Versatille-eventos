@@ -3474,7 +3474,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=45",
+          "./service-worker.js?v=46",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
@@ -3859,7 +3859,7 @@ function settlementReceiptHtml(kind,calc,sellerName,machineSerial,eventName,even
   }
   if(kind==="organizacao"){
     /* Por construção: nenhum campo de líder entra neste objeto. */
-    return `<div class="settlement-receipt">${head}${annotations}<div class="settlement-receipt-section"><div class="eyebrow">RESUMO</div>${settlementRow("Venda bruta",calc.grossCents)}${settlementRow("Estorno",calc.estornoCents)}${settlementRow("VENDA (líquida)",calc.netCents,true)}${settlementRow("Crédito",calc.creditCents)}${settlementRow("Débito",calc.debitCents)}${settlementRow("Cartão/máquina",calc.cardCents)}<div class="settlement-line"><span>Comissão do garçom (10%)</span><strong>${settlementCentsToMoney(calc.commissionTotalCents)}</strong></div><div class="muted" style="font-size:11px">Valor demonstrativo = 8% arredondado + 2% (não é 10% fixo da venda).</div>${settlementRow("Adiantamento",calc.advanceCents)}${settlementRow("Consumo",calc.consumptionCents)}${settlementRow("REPASSE ORGANIZAÇÃO",calc.orgTransferCents,true)}</div><div class="settlement-receipt-section"><div class="eyebrow">PAGAMENTO DO REPASSE</div>${settlementRow("Dinheiro",calc.orgPaidCashCents)}${settlementRow("PIX",calc.orgPaidPixCents)}${settlementRow("Falta",calc.orgShortfallCents,true)}</div>${signGarcom}</div>`;
+    return `<div class="settlement-receipt">${head}${annotations}<div class="settlement-receipt-section"><div class="eyebrow">RESUMO</div>${settlementRow("Venda bruta",calc.grossCents)}${settlementRow("Estorno",calc.estornoCents)}${settlementRow("VENDA (líquida)",calc.netCents,true)}${settlementRow("Crédito",calc.creditCents)}${settlementRow("Débito",calc.debitCents)}${settlementRow("Cartão/máquina",calc.cardCents)}<div class="settlement-line"><span>Comissão do garçom (10%)</span><strong>${settlementCentsToMoney(calc.commissionTotalCents)}</strong></div>${settlementRow("Adiantamento",calc.advanceCents)}${settlementRow("Consumo",calc.consumptionCents)}${settlementRow("REPASSE ORGANIZAÇÃO",calc.orgTransferCents,true)}</div><div class="settlement-receipt-section"><div class="eyebrow">PAGAMENTO DO REPASSE</div>${settlementRow("Dinheiro",calc.orgPaidCashCents)}${settlementRow("PIX",calc.orgPaidPixCents)}${settlementRow("Falta",calc.orgShortfallCents,true)}</div>${signGarcom}</div>`;
   }
   if(kind==="lider"){
     return `<div class="settlement-receipt">${head}<div class="settlement-receipt-section"><div class="eyebrow">RESUMO DO LÍDER</div>${settlementRow("VENDA (líquida do garçom)",calc.netCents)}${settlementRow("2% Líder",calc.leaderCommissionCents)}${settlementRow("Paga",calc.feeCents)}${settlementRow("REPASSE DO LÍDER",calc.leaderTransferCents,true)}<div class="settlement-line"><span>Recebido</span><strong>${settlementCentsToMoney(calc.leaderPaidCents)}</strong></div><div class="settlement-line"><span>Situação</span><strong>${escapeHtml(calc.leaderStatus)}</strong></div></div>${signLider}</div>`;
@@ -4059,6 +4059,22 @@ function settlementSellerOptions(selectedId,placeholder){
   const st=SETTLEMENT_STATE;
   return `<option value="">${escapeHtml(placeholder||"Selecione o garçom")}</option>`+st.sellers.map(s=>`<option value="${escapeHtml(s.user_id)}" ${selectedId===s.user_id?"selected":""}>${escapeHtml(s.name)}${st.leaderId===s.user_id?" · líder":""}</option>`).join("");
 }
+function settlementLeaderGainsHtml(){
+  const st=SETTLEMENT_STATE;
+  const leaderName=st.leaderId?(st.sellers.find(s=>s.user_id===st.leaderId)?.name||""):"líder do evento";
+  const rows=st.sellers.map(s=>{
+    const c=settlementCompute(s.user_id);
+    const leaderCents=c.closed&&c.closure?settlementMoneyToCents(c.closure.leader_commission):c.leaderCommissionCents;
+    const feeCents=c.closed&&c.closure?settlementMoneyToCents(c.closure.leader_bonus):c.feeCents;
+    const transferCents=leaderCents+feeCents;
+    const paidCents=c.closed&&c.closure?settlementMoneyToCents(c.closure.payments_snapshot?.lider?.paid):c.leaderPaidCents;
+    const shortfallCents=transferCents-paidCents;
+    return {seller:s, leaderCents, feeCents, transferCents, paidCents, shortfallCents, closed:c.closed};
+  });
+  const body=rows.map(r=>`<div class="settlement-line"><span><strong>${escapeHtml(r.seller.name)}</strong>${r.closed?` <span class="status aberto">FECHADO</span>`:""}<br><small class="muted">${r.closed?"Snapshot":"Prévia"} · 2% ${settlementCentsToMoney(r.leaderCents)} · Paga ${settlementCentsToMoney(r.feeCents)} · Recebido ${settlementCentsToMoney(r.paidCents)} · Falta ${settlementCentsToMoney(r.shortfallCents)}</small></span><strong>${settlementCentsToMoney(r.transferCents)}</strong></div>`).join("")||`<div class="muted">Nenhum garçom vinculado.</div>`;
+  const tot=rows.reduce((a,r)=>({leader:a.leader+r.leaderCents, fee:a.fee+r.feeCents, transfer:a.transfer+r.transferCents, paid:a.paid+r.paidCents, shortfall:a.shortfall+r.shortfallCents}),{leader:0,fee:0,transfer:0,paid:0,shortfall:0});
+  return `<div class="settlement-receipt"><div class="settlement-receipt-head"><div class="eyebrow">VERSATILLE EVENTOS · GANHOS DO LÍDER (SOMENTE ADM)</div><div><strong>Evento:</strong> ${escapeHtml(st.event?.name||"—")}</div><div><strong>Data:</strong> ${escapeHtml(st.event?formatDate(st.event.event_date):"—")}</div><div><strong>Líder:</strong> ${escapeHtml(leaderName)}</div></div><div class="settlement-receipt-section"><div class="eyebrow">POR GARÇOM (2% + PAGA)</div>${body}</div><div class="settlement-receipt-section"><div class="eyebrow">TOTAL DO LÍDER NO EVENTO</div>${settlementRow("Comissões 2% (todos os garçons)",tot.leader)}${settlementRow("Pagas (todos os garçons)",tot.fee)}${settlementRow("TOTAL A RECEBER PELO LÍDER",tot.transfer,true)}${settlementRow("Já recebido pelo líder",tot.paid)}${settlementRow("Falta ao líder",tot.shortfall,true)}</div></div>`;
+}
 function settlementRenderBody(){
   const body=document.getElementById("settlementBody");
   if(!body) return;
@@ -4092,7 +4108,7 @@ function settlementRenderBody(){
     <div class="card">
       <div class="eyebrow">1 · EQUIPE DO EVENTO</div>
       <h2>Equipe</h2>
-      <p class="muted">Garçons do evento (event_sellers). Série da máquina e líder por evento — editáveis só pelo ADM. Máquina vazia = “não informada” no comprovante (estado válido).</p>
+      <p class="muted">Garçons do evento. Série da máquina e líder por evento — editáveis só pelo ADM. Máquina vazia = “não informada” no comprovante (estado válido).</p>
       <div class="list">${teamRows}</div>
       <p id="settlementTeamError" class="error"></p>
       <p id="settlementTeamSuccess" class="success" role="status" aria-live="polite"></p>
@@ -4138,7 +4154,18 @@ function settlementRenderBody(){
       <p id="settlementGeneralStatus" class="success" role="status" aria-live="polite"></p>
     </div>
     <div class="card">
-      <div class="eyebrow">5 · FECHAR ACERTO DO GARÇOM</div>
+      <div class="eyebrow">5 · GANHOS DO LÍDER (SOMENTE ADM)</div>
+      <h2>Ganhos do líder</h2>
+      <p class="muted">Soma de 2% + paga por garçom e o total do evento. Visível só para o ADM — nunca aparece para garçom nem organização.</p>
+      <div id="settlementLeaderGainsArea">${settlementLeaderGainsHtml()}</div>
+      <div class="form-actions">
+        <button id="settlementLeaderGainsPng" class="ghost" type="button">🖼️ Gerar PNG dos ganhos</button>
+        <button id="settlementLeaderGainsPrint" class="ghost" type="button">🖨️ Imprimir ganhos</button>
+      </div>
+      <p id="settlementLeaderGainsStatus" class="success" role="status" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <div class="eyebrow">6 · FECHAR ACERTO DO GARÇOM</div>
       <h2>Fechar acerto</h2>
       <p class="muted">Congela o snapshot do acerto deste garçom (<strong>close_settlement</strong>): depois disso não entram lançamentos nem pagamentos para ele. O fechamento do <strong>evento</strong> continua na tela de Eventos (<strong>close_event</strong>) — este botão não fecha o evento.</p>
       <label>Garçom
@@ -4184,6 +4211,19 @@ function settlementRenderBody(){
     if(!node){ if(statusEl) statusEl.textContent="Selecione um evento primeiro."; return; }
     const r=await settlementGeneratePng(node,`relatorio-geral-${st.event?.name||"evento"}`);
     if(statusEl) statusEl.textContent=r.ok?`Relatório ${r.via==="png"?"gerado em PNG":"aberto para impressão"}.${r.note?" "+r.note:""}`:(r.note||"Não foi possível gerar.");
+  });
+  document.getElementById("settlementLeaderGainsPng")?.addEventListener("click",async()=>{
+    const node=document.querySelector("#settlementLeaderGainsArea .settlement-receipt");
+    const statusEl=document.getElementById("settlementLeaderGainsStatus");
+    if(!node){ if(statusEl) statusEl.textContent="Selecione um evento primeiro."; return; }
+    const r=await settlementGeneratePng(node,`ganhos-lider-${st.event?.name||"evento"}`);
+    if(statusEl) statusEl.textContent=r.ok?`Ganhos do líder ${r.via==="png"?"gerados em PNG":"abertos para impressão"}.${r.note?" "+r.note:""}`:(r.note||"Não foi possível gerar.");
+  });
+  document.getElementById("settlementLeaderGainsPrint")?.addEventListener("click",()=>{
+    const node=document.querySelector("#settlementLeaderGainsArea .settlement-receipt");
+    const statusEl=document.getElementById("settlementLeaderGainsStatus");
+    const ok=window.VersatillePrinter?.printDocument?.("Ganhos do líder (somente ADM)",node?.outerHTML||"");
+    if(statusEl) statusEl.textContent=ok?"Ganhos do líder abertos para impressão.":"Não foi possível abrir a impressão neste aparelho.";
   });
   document.getElementById("settlementGeneralPrint")?.addEventListener("click",()=>{
     const node=document.querySelector("#settlementGeneralArea .settlement-receipt");
@@ -4319,6 +4359,8 @@ async function settlementSendAnnotation(){
     settlementRenderCloseArea();
     const gen=document.getElementById("settlementGeneralArea");
     if(gen) gen.innerHTML=settlementGeneralReportHtml();
+    const gains=document.getElementById("settlementLeaderGainsArea");
+    if(gains) gains.innerHTML=settlementLeaderGainsHtml();
     if(okEl) okEl.textContent="Anotação enviada com sucesso.";
   }catch(error){
     if(settlementIsBackendMissingError(error)){ st.backendOk=false; settlementShowPendingBackend(); settlementRenderBody(); return; }
@@ -4563,6 +4605,8 @@ async function settlementSendPayment(){
     settlementRenderCloseArea();
     const gen=document.getElementById("settlementGeneralArea");
     if(gen) gen.innerHTML=settlementGeneralReportHtml();
+    const gains=document.getElementById("settlementLeaderGainsArea");
+    if(gains) gains.innerHTML=settlementLeaderGainsHtml();
     if(okEl) okEl.textContent="Pagamento registrado.";
   }catch(error){
     if(settlementIsBackendMissingError(error)){ st.backendOk=false; settlementShowPendingBackend(); settlementRenderBody(); return; }
