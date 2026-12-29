@@ -1841,11 +1841,25 @@ function renderSplitPaymentSummary() {
   summary.innerHTML=`<div>Venda: <strong>${formatMoney(total)}</strong></div>${text}`;
 }
 
+function newClientMutationId(){
+  if(window.crypto?.randomUUID) return window.crypto.randomUUID();
+  const b=new Uint8Array(16);
+  window.crypto.getRandomValues(b);
+  b[6]=(b[6]&0x0f)|0x40;
+  b[8]=(b[8]&0x3f)|0x80;
+  const h=[...b].map(x=>x.toString(16).padStart(2,"0")).join("");
+  return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+}
+
 async function confirmSale(){
   const error = document.getElementById("saleSubmitError");
   error.textContent = "";
   const statusEl = document.getElementById("saleSubmitStatus");
   if(statusEl) statusEl.textContent = "";
+
+  // Clique duplo simultâneo na MESMA tentativa: o 2º clique nem chega
+  // à RPC (a chave também protege retry sequencial; ver abaixo).
+  if(saleState.saleSubmitting) return;
 
   if(saleState.submissionBlocked){
     error.textContent = "O resultado da tentativa anterior é incerto. Não reenvie nesta sessão; confira Minhas vendas e peça ao ADM para verificar o evento antes de qualquer nova tentativa.";
@@ -1897,20 +1911,30 @@ async function confirmSale(){
   button.textContent = "Registrando venda...";
   if(barButton){ barButton.disabled=true; barButton.classList.add("btn-loading"); barButton.textContent="Enviando..."; }
 
+  // Idempotência 08A (contrato Seção 5): uma chave por tentativa de
+  // carrinho. Gerada só no 1º envio; clique duplo, retry e erro ambíguo
+  // da mesma tentativa REUTILIZAM a chave (o servidor devolve a venda
+  // já gravada, sem 2ª baixa). Limpa só após sucesso confirmado.
+  if(!saleState.pendingMutationId) saleState.pendingMutationId = newClientMutationId();
+  const mutationId = saleState.pendingMutationId;
+  saleState.saleSubmitting = true;
+
   try{
     const items = saleState.cart.map(item => ({
       product_id: item.product_id,
       quantity: item.quantity
     }));
 
-    // Usa somente a assinatura RPC existente. O cliente não implementa
-    // idempotência; portanto não repete uma chamada sem resultado confiável.
+    // create_sale_split (migration 08A): p_client_mutation_id DEFAULT NULL
+    // no servidor; com a chave, duplicidade devolve a MESMA venda (uuid),
+    // tratada abaixo como sucesso normal.
     const rpcResult = await supabaseClient.rpc(
       "create_sale_split",
       {
         p_event_id: saleState.event.id,
         p_items: items,
-        p_payments: payments
+        p_payments: payments,
+        p_client_mutation_id: mutationId
       }
     );
     const rpcError = rpcResult.error;
@@ -1921,8 +1945,11 @@ async function confirmSale(){
       const message=String(rpcError.message||"");
       const ambiguous=/network|fetch|timeout|timed out|aborted|abort|gateway|502|503|504|connection|offline/i.test(message);
       if(ambiguous){
-        saleState.submissionBlocked=true;
-        error.textContent="A confirmação não teve resultado confiável. Não reenvie nesta sessão; confira Minhas vendas e peça ao ADM para verificar o evento.";
+        // Erro ambíguo: a venda PODE ter gravado. NÃO trava a sessão:
+        // a chave fica guardada e o retry (mesmo carrinho) reenvia com a
+        // MESMA chave — se já gravou, o servidor devolve a venda sem
+        // duplicar baixa/audit. Sem retry, nada muda no banco.
+        error.textContent="A confirmação não teve resposta confiável. Toque em Confirmar venda novamente para verificar com segurança — se já registrou, não duplica.";
       } else {
         error.textContent = rpcError.message || "Não foi possível registrar a venda.";
       }
@@ -1933,6 +1960,9 @@ async function confirmSale(){
 
     // A venda já foi gravada. A atualização do estoque e a impressão
     // não podem atrasar a confirmação nem a reabilitação dos botões.
+    // Sucesso (criação OU devolução de duplicidade, mesmo uuid): limpa
+    // a chave — próximo carrinho é tentativa nova, chave nova.
+    saleState.pendingMutationId = null;
     saleState.cart = [];
     saleState.splitPayments = [];
     saleState.stockLoaded = false;
@@ -1953,6 +1983,7 @@ async function confirmSale(){
     }
 
   } finally {
+    saleState.saleSubmitting = false;
     button.disabled = saleState.submissionBlocked || !saleState.cart.length;
     button.classList.remove("btn-loading");
     button.textContent = "Confirmar venda";
@@ -2928,7 +2959,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=38",
+          "./service-worker.js?v=39",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
