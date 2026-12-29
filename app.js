@@ -201,7 +201,7 @@ async function deleteFinishedEventFromApp() {
 
 const cfg = window.SUPABASE_CONFIG;
 
-/* ===== Temas v49 (Premium/Festiva/Clean Clara) =====
+/* ===== Temas v50 (Premium/Festiva/Clean Clara) =====
    Só CSS por variáveis + data-theme na raiz. O seletor vive na topbar
    (FORA do .content), então clearSessionUi nunca o destrói e trocar de
    tema não toca em carrinho/sessão. O index já aplica o tema salvo
@@ -248,6 +248,23 @@ const setupScreen = document.getElementById("setupScreen");
 const setupForm = document.getElementById("setupForm");
 const setupError = document.getElementById("setupError");
 const loginScreen = document.getElementById("loginScreen");
+const signupScreen = document.getElementById("signupScreen");
+const signupForm = document.getElementById("signupForm");
+const signupFullName = document.getElementById("signupFullName");
+const signupUsername = document.getElementById("signupUsername");
+const signupPassword = document.getElementById("signupPassword");
+const signupPasswordConfirm = document.getElementById("signupPasswordConfirm");
+const signupError = document.getElementById("signupError");
+const signupSuccess = document.getElementById("signupSuccess");
+const createAccountBtn = document.getElementById("createAccountBtn");
+const signupBackBtn = document.getElementById("signupBackBtn");
+const mustChangeScreen = document.getElementById("mustChangeScreen");
+const mustChangeForm = document.getElementById("mustChangeForm");
+const mustChangePasswordInput = document.getElementById("mustChangePassword");
+const mustChangePasswordConfirmInput = document.getElementById("mustChangePasswordConfirm");
+const mustChangeError = document.getElementById("mustChangeError");
+const mustChangeSuccess = document.getElementById("mustChangeSuccess");
+const MUST_CHANGE_KEY = "versatille_must_change_password";
 const recoverScreen = document.getElementById("recoverScreen");
 const resetScreen = document.getElementById("resetScreen");
 const recoverForm = document.getElementById("recoverForm");
@@ -346,6 +363,8 @@ function syncStatusDotTheme(ok=true){
 function showSetup(){
   setupScreen.classList.remove("hidden");
   loginScreen.classList.add("hidden");
+  signupScreen?.classList.add("hidden");
+  mustChangeScreen?.classList.add("hidden");
   recoverScreen?.classList.add("hidden");
   resetScreen?.classList.add("hidden");
   dashboardScreen.classList.add("hidden");
@@ -354,6 +373,8 @@ function showSetup(){
 function showLogin(){
   clearSessionUi();
   setupScreen.classList.add("hidden");
+  signupScreen?.classList.add("hidden");
+  mustChangeScreen?.classList.add("hidden");
   recoverScreen?.classList.add("hidden");
   resetScreen?.classList.add("hidden");
   loginScreen.classList.remove("hidden");
@@ -362,9 +383,77 @@ function showLogin(){
 
 function showDashboard(){
   loginScreen.classList.add("hidden");
+  signupScreen?.classList.add("hidden");
+  mustChangeScreen?.classList.add("hidden");
   recoverScreen?.classList.add("hidden");
   resetScreen?.classList.add("hidden");
   dashboardScreen.classList.remove("hidden");
+}
+
+function showSignup(){
+  if(signupError) signupError.textContent = "";
+  if(signupSuccess) signupSuccess.textContent = "";
+  setupScreen.classList.add("hidden");
+  loginScreen.classList.add("hidden");
+  mustChangeScreen?.classList.add("hidden");
+  recoverScreen?.classList.add("hidden");
+  resetScreen?.classList.add("hidden");
+  dashboardScreen.classList.add("hidden");
+  signupScreen?.classList.remove("hidden");
+  try{ signupUsername?.focus(); }catch(e){}
+}
+
+/* v50: troca obrigatória após reset assistido pelo ADM. BACK-1 não criou
+   coluna no perfil (sinalizador na auditoria/resposta da Edge); o front
+   marca localmente neste aparelho ao detectar o sinal e bloqueia o
+   painel até updateUser concluir. Sem coluna inventada no banco. */
+function isMustChangePending(){
+  try{ return sessionStorage.getItem(MUST_CHANGE_KEY) === "1"; }catch(e){ return false; }
+}
+function setMustChangePending(v){
+  try{
+    if(v) sessionStorage.setItem(MUST_CHANGE_KEY, "1");
+    else sessionStorage.removeItem(MUST_CHANGE_KEY);
+  }catch(e){}
+}
+function showMustChange(message=""){
+  if(mustChangeError) mustChangeError.textContent = message || "";
+  if(mustChangeSuccess) mustChangeSuccess.textContent = "";
+  try{ renderBottomNav(null); }catch(e){}
+  setupScreen.classList.add("hidden");
+  loginScreen.classList.add("hidden");
+  signupScreen?.classList.add("hidden");
+  recoverScreen?.classList.add("hidden");
+  resetScreen?.classList.add("hidden");
+  dashboardScreen.classList.add("hidden");
+  mustChangeScreen?.classList.remove("hidden");
+  try{ mustChangePasswordInput?.focus(); }catch(e){}
+}
+
+/* ===== FRONT-1/v50 (BACK-1 validado pela Sol) =====
+   Signup C(ii) via Edge signup_public: usuário+senha da própria pessoa,
+   email_confirm forçado server-side, sem sessão retornada, volta ao login.
+   Sem select de papel/role: trigger força VENDEDOR, ADM nunca opção.
+   Picker A1: garçom lista eventos ABERTOS liberados do dia (leitura por
+   RLS) e cria só a própria linha em event_sellers (INSERT user_id=uid,
+   active=true); sem UPDATE/DELETE próprio — ADM remove, trigger audita. */
+const SELECTED_EVENT_KEY = "versatille_selected_event";
+function getSelectedEventId(){
+  try{ return sessionStorage.getItem(SELECTED_EVENT_KEY) || localStorage.getItem(SELECTED_EVENT_KEY) || null; }catch(e){ return null; }
+}
+function setSelectedEventId(id){
+  try{
+    if(id){ sessionStorage.setItem(SELECTED_EVENT_KEY, id); }
+    else { sessionStorage.removeItem(SELECTED_EVENT_KEY); localStorage.removeItem(SELECTED_EVENT_KEY); }
+  }catch(e){}
+}
+function isToday(dateStr){
+  if(!dateStr) return false;
+  const t = new Date(); const y=t.getFullYear(), m=String(t.getMonth()+1).padStart(2,"0"), d=String(t.getDate()).padStart(2,"0");
+  return String(dateStr).slice(0,10) === `${y}-${m}-${d}`;
+}
+function isEventClosed(ev){
+  return !!ev?.closed_at || ev?.status === "FECHADO" || ev?.status === "ENCERRADO";
 }
 
 /* ===== Recovery v49 (só e-mail real; mock não dispara e-mail) =====
@@ -386,6 +475,8 @@ function showRecover(){
   if(recoverSuccess) recoverSuccess.textContent = "";
   setupScreen.classList.add("hidden");
   loginScreen.classList.add("hidden");
+  signupScreen?.classList.add("hidden");
+  mustChangeScreen?.classList.add("hidden");
   resetScreen?.classList.add("hidden");
   dashboardScreen.classList.add("hidden");
   recoverScreen?.classList.remove("hidden");
@@ -396,6 +487,8 @@ function showReset(message=""){
   if(resetSuccess) resetSuccess.textContent = "";
   setupScreen.classList.add("hidden");
   loginScreen.classList.add("hidden");
+  signupScreen?.classList.add("hidden");
+  mustChangeScreen?.classList.add("hidden");
   recoverScreen?.classList.add("hidden");
   dashboardScreen.classList.add("hidden");
   resetScreen?.classList.remove("hidden");
@@ -441,6 +534,17 @@ async function init(){
 }
 
 async function loadProfile(user){
+  // v50: sinalizador local de reset assistido (ver MUST_CHANGE_KEY).
+  // Detectado no perfil/metadata quando presente; nunca libera o painel
+  // antes da troca. Coluna própria no perfil ficou fora do BACK-1.
+  const needsMustChange = isMustChangePending()
+    || user?.user_metadata?.must_change_password === true
+    || user?.user_metadata?.mustChangePassword === true;
+  if(needsMustChange){
+    setMustChangePending(true);
+    showMustChange();
+    return;
+  }
   const {data: profile, error} = await supabaseClient
     .from("profiles")
     .select("full_name, role, active")
@@ -484,6 +588,78 @@ async function loadProfile(user){
   sellerArea.classList.toggle("hidden", profile.role !== "VENDEDOR");
   organizationArea.classList.toggle("hidden", profile.role !== "ORGANIZACAO");
   showDashboard();
+  if(profile.role === "VENDEDOR") await loadSellerOpenEvents(user);
+}
+
+/* Painel inicial do garçom (A1 travado): lista eventos ABERTOS liberados
+   de hoje em diante (leitura events por RLS) já vinculados ou não; ao
+   selecionar um sem vínculo, cria SÓ a própria linha em event_sellers
+   (INSERT user_id=uid, active=true). Sem UPDATE/DELETE próprio: ADM
+   remove, trigger audita. Evento FECHADO não aparece (só ADM lê). */
+async function loadSellerOpenEvents(user){
+  const box = document.getElementById("sellerEventPicker");
+  if(!box) return;
+  box.innerHTML = `<p class="muted">Carregando eventos de hoje...</p>`;
+  try{
+    const todayIso = (()=>{ const t=new Date(); return `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,"0")}-${String(t.getDate()).padStart(2,"0")}`; })();
+    const [{data: linksData, error: linksError}, {data: eventsData, error: eventsError}] = await Promise.all([
+      supabaseClient.from("event_sellers")
+        .select("event_id,active,events(id,name,event_date,status,closed_at)")
+        .eq("user_id", user.id)
+        .eq("active", true),
+      supabaseClient.from("events")
+        .select("id,name,event_date,status,closed_at")
+        .eq("status", "ABERTO")
+        .gte("event_date", todayIso)
+        .order("event_date", {ascending:true})
+    ]);
+    if(linksError || eventsError) throw (linksError || eventsError);
+    const linkedIds = new Set((linksData || []).filter(x=>x.events).map(x=>x.events.id));
+    const closedLinked = (linksData || []).filter(x=>x.events && isEventClosed(x.events));
+    const openEvents = (eventsData || []).filter(ev => ev.status === "ABERTO" && !isEventClosed(ev) && String(ev.event_date||"").slice(0,10) >= todayIso);
+    if(!openEvents.length){
+      const msg = closedLinked.length
+        ? "Seu evento foi encerrado. Somente o ADM acessa eventos fechados."
+        : "Nenhum evento aberto hoje. Quando o ADM liberar um evento, ele aparece aqui.";
+      box.innerHTML = `<p class="muted">${escapeHtml(msg)}</p>`;
+      return;
+    }
+    let current = getSelectedEventId();
+    if(!current || !openEvents.some(ev=>ev.id===current)){
+      current = openEvents[0].id;
+      setSelectedEventId(current);
+    }
+    box.innerHTML = `
+      <label>Evento de hoje
+        <select id="sellerTodayEventSelect" class="select">
+          ${openEvents.map(ev=>`<option value="${ev.id}" ${ev.id===current?"selected":""}>${escapeHtml(ev.name)} • ${formatDate(ev.event_date)}${linkedIds.has(ev.id)?"":" • tocar para participar"}</option>`).join("")}
+        </select>
+      </label>
+      <p class="muted" id="sellerEventPickerHint" style="margin-top:6px">Conta única para todos os eventos — troque o evento aqui sem recadastro.</p>`;
+    const sel = document.getElementById("sellerTodayEventSelect");
+    const hint = document.getElementById("sellerEventPickerHint");
+    if(sel) sel.onchange = async ()=>{
+      const evId = sel.value;
+      setSelectedEventId(evId);
+      resetSaleState();
+      if(linkedIds.has(evId)){
+        if(hint) hint.textContent = "Evento selecionado.";
+        return;
+      }
+      if(hint) hint.textContent = "Vinculando você a este evento...";
+      const {error: insError} = await supabaseClient.from("event_sellers")
+        .insert({event_id: evId, user_id: user.id, active: true});
+      if(insError){
+        const dup = /duplicate|unique|already/i.test(insError.message || "");
+        if(hint) hint.textContent = dup ? "Você já está vinculado a este evento." : "Não foi possível vincular agora. Confira com o ADM.";
+        if(!dup) return;
+      }
+      linkedIds.add(evId);
+      if(hint) hint.textContent = "Você entrou neste evento. Boa venda!";
+    };
+  }catch(e){
+    box.innerHTML = `<p class="muted">Não foi possível carregar os eventos de hoje. Atualize a tela ou procure o ADM.</p>`;
+  }
 }
 
 
@@ -514,7 +690,99 @@ loginForm.addEventListener("submit", async (e)=>{
   if(error) loginError.textContent = "E-mail ou senha inválidos.";
 });
 
+createAccountBtn?.addEventListener("click", ()=>showSignup());
+signupBackBtn?.addEventListener("click", ()=>showLogin());
+
+signupForm?.addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if(signupError) signupError.textContent = "";
+  if(signupSuccess) signupSuccess.textContent = "";
+  if(!supabaseClient){
+    if(signupError) signupError.textContent = "Configure o Supabase primeiro.";
+    return;
+  }
+  const fullName = (signupFullName?.value || "").trim();
+  const username = (signupUsername?.value || "").trim().toLowerCase();
+  const password = signupPassword?.value || "";
+  const confirm = signupPasswordConfirm?.value || "";
+  if(!fullName){
+    if(signupError) signupError.textContent = "Digite seu nome.";
+    return;
+  }
+  if(!/^[a-z0-9._-]{3,40}$/.test(username)){
+    if(signupError) signupError.textContent = "Usuário inválido. Use 3 a 40 caracteres: letras, números, ponto, hífen ou sublinhado.";
+    return;
+  }
+  if(password.length < 6){
+    if(signupError) signupError.textContent = "A senha precisa ter pelo menos 6 caracteres.";
+    return;
+  }
+  if(password !== confirm){
+    if(signupError) signupError.textContent = "As senhas não conferem.";
+    return;
+  }
+  // BACK-1 C(ii): Edge signup_public cria .local confirmada server-side,
+  // sem sessão retornada. Front NÃO chama auth.signUp direto.
+  let result = null, fnError = null;
+  try{
+    const invoked = await supabaseClient.functions.invoke("create-event-seller", {
+      body: { action: "signup_public", full_name: fullName, username, password }
+    });
+    result = invoked.data; fnError = invoked.error;
+  }catch(err){ fnError = err; }
+  if(fnError || !result?.success){
+    let message = "Não foi possível criar a conta. Confira os dados e tente de novo.";
+    try{
+      if(fnError?.context){ const b = await fnError.context.json(); if(b?.error) message = b.error; }
+      else if(result?.error) message = result.error;
+      else if(fnError?.message && !/fetch|network/i.test(fnError.message)) message = fnError.message;
+    }catch(err2){}
+    if(signupError) signupError.textContent = message;
+    return;
+  }
+  // Pós-signup: volta pro login, sem sessão (regra do dono).
+  if(signupSuccess) signupSuccess.textContent = "Conta criada. Faça login com seu usuário e senha.";
+  const loginInput = document.getElementById("email");
+  if(loginInput) loginInput.value = username;
+  showLogin();
+  if(loginError) loginError.textContent = "Conta criada. Faça login para continuar.";
+});
+
+mustChangeForm?.addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if(mustChangeError) mustChangeError.textContent = "";
+  if(mustChangeSuccess) mustChangeSuccess.textContent = "";
+  if(!supabaseClient){
+    if(mustChangeError) mustChangeError.textContent = "Configure o Supabase primeiro.";
+    return;
+  }
+  const nova = mustChangePasswordInput?.value || "";
+  const confirma = mustChangePasswordConfirmInput?.value || "";
+  if(nova.length < 6){
+    if(mustChangeError) mustChangeError.textContent = "A nova senha precisa ter pelo menos 6 caracteres.";
+    return;
+  }
+  if(nova !== confirma){
+    if(mustChangeError) mustChangeError.textContent = "As senhas não conferem.";
+    return;
+  }
+  const {data:{session}} = await supabaseClient.auth.getSession();
+  if(!session){
+    if(mustChangeError) mustChangeError.textContent = "Sessão expirada. Faça login novamente.";
+    return;
+  }
+  const {error} = await supabaseClient.auth.updateUser({password: nova});
+  if(error){
+    if(mustChangeError) mustChangeError.textContent = "Não foi possível salvar a nova senha. Tente de novo.";
+    return;
+  }
+  setMustChangePending(false);
+  if(mustChangeSuccess) mustChangeSuccess.textContent = "Senha atualizada. Entrando...";
+  await loadProfile(session.user);
+});
+
 logoutBtn.addEventListener("click", async ()=>{
+  setMustChangePending(false);
   clearSessionUi();
   await supabaseClient.auth.signOut();
   showLogin();
@@ -1529,10 +1797,15 @@ async function getSellerEvent(){
 
   const openLinks = activeLinks.filter(x => x.events.status === "ABERTO");
   if(!openLinks.length){
-    return { error: { message: "Seu evento não está aberto para vendas." } };
+    const anyClosed = activeLinks.some(x => isEventClosed(x.events));
+    return { error: { message: anyClosed ? "Seu evento foi encerrado. Somente o ADM acessa eventos fechados." : "Seu evento não está aberto para vendas." } };
   }
 
-  const event=openLinks[0].events;
+  // v50 prep: respeita o evento selecionado no painel inicial quando ele
+  // está entre os abertos vinculados; senão mantém o 1º aberto (compat).
+  const selectedId = getSelectedEventId();
+  const chosen = selectedId ? openLinks.find(x => x.events.id === selectedId) : null;
+  const event=(chosen || openLinks[0]).events;
   const now=new Date();
   const [{data:periods,error:periodError},{data:access,error:accessError}]=await Promise.all([
     supabaseClient.from("event_operating_periods").select("id,period_start,period_end").eq("event_id",event.id),
@@ -2293,7 +2566,11 @@ async function getFreshSellerCurrentPeriod(user){
     return { error: true, errorMessage: "Período encerrado ou indisponível para fechamento." };
   }
 
-  const eventId = openLink.event_id;
+  // v50: período do evento selecionado no painel quando ele está entre
+  // os abertos vinculados; senão mantém o 1º aberto (compat).
+  const selectedId = getSelectedEventId();
+  const chosenLink = selectedId ? (sellerEvents || []).find(x => x.event_id === selectedId && x.events?.status === "ABERTO") : null;
+  const eventId = (chosenLink || openLink).event_id;
   const [{ data: periods, error: periodError }, { data: access, error: accessError }] = await Promise.all([
     supabaseClient.from("event_operating_periods").select("id,period_start,period_end").eq("event_id", eventId),
     supabaseClient.from("event_seller_period_access").select("period_id,released_at,closed_at").eq("event_id", eventId).eq("seller_id", user.id)
@@ -2378,12 +2655,16 @@ async function loadMySales(){
     .eq("active", true);
 
   if(sellerEvents?.length) {
-    const eventId = sellerEvents[0].event_id;
+    // v50: relatório diário do evento selecionado no painel; sem seleção
+    // válida, mantém o 1º vínculo (compat).
+    const selectedId = getSelectedEventId();
+    const chosen = selectedId ? sellerEvents.find(x => x.event_id === selectedId) : null;
+    const eventId = (chosen || sellerEvents[0]).event_id;
     setupDailyReport(eventId,"mySalesDailyControls",user.id,true);
   }
   await loadMySellerPeriodStatus(user);
 
-  const { data, error } = await supabaseClient
+  let salesQuery = supabaseClient
     .from("sales")
     .select(`
       id,order_number,event_id,total,status,created_at,cancelled_at,
@@ -2398,6 +2679,12 @@ async function loadMySales(){
     .eq("seller_id", user.id)
     .order("created_at", { ascending: false })
     .limit(100);
+  // v50: lista filtrada pelo evento selecionado quando há vínculo nele.
+  const selectedForSales = getSelectedEventId();
+  if(selectedForSales && sellerEvents?.some(x => x.event_id === selectedForSales)){
+    salesQuery = salesQuery.eq("event_id", selectedForSales);
+  }
+  const { data, error } = await salesQuery;
 
   if(error){
     list.innerHTML =
@@ -3186,7 +3473,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=43",
+          "./service-worker.js?v=44",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);

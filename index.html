@@ -47,9 +47,36 @@
             <input id="password" type="password" autocomplete="current-password" required placeholder="••••••••">
           </label>
           <button class="primary" type="submit">Entrar</button>
-          <a class="login-create-link" href="#" onclick="return false">Ainda não tenho conta · Criar conta</a>
+          <button class="login-create-link" id="createAccountBtn" type="button">Ainda não tenho conta · Criar conta</button>
           <button class="login-forgot-link" id="forgotPasswordBtn" type="button">Esqueci minha senha</button>
           <p id="loginError" class="error"></p>
+        </form>
+      </div>
+    </section>
+
+    <section id="signupScreen" class="screen hidden">
+      <div class="card login-card">
+        <span class="brand-logo-chip"><img class="brand-logo" src="logo.png" alt="Versatille Eventos"></span>
+        <div class="login-theme-row"><span class="theme-label" id="themeLabelSignup">Tema</span><div class="theme-picker" role="group" aria-labelledby="themeLabelSignup"><button class="theme-btn" type="button" data-theme-pick="a-premium">Premium</button><button class="theme-btn" type="button" data-theme-pick="b-festiva">Festiva</button><button class="theme-btn" type="button" data-theme-pick="c-clara">Clean Clara</button></div></div>
+        <p class="subtitle">Criar conta</p>
+        <p class="muted">Escolha seu usuário e sua senha. Você mesmo cria sua senha — ela não passa pelo ADM.</p>
+        <form id="signupForm">
+          <label>Nome
+            <input id="signupFullName" type="text" autocomplete="name" autocapitalize="words" spellcheck="false" required placeholder="Seu nome">
+          </label>
+          <label>Usuário
+            <input id="signupUsername" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="Ex.: antonio07">
+          </label>
+          <label>Senha
+            <input id="signupPassword" type="password" autocomplete="new-password" required placeholder="••••••••">
+          </label>
+          <label>Confirmar senha
+            <input id="signupPasswordConfirm" type="password" autocomplete="new-password" required placeholder="••••••••">
+          </label>
+          <button class="primary" type="submit">Criar conta</button>
+          <button class="login-forgot-link" id="signupBackBtn" type="button">Já tenho conta · Voltar ao login</button>
+          <p id="signupError" class="error"></p>
+          <p id="signupSuccess" class="success" role="status"></p>
         </form>
       </div>
     </section>
@@ -91,6 +118,26 @@
       </div>
     </section>
 
+    <section id="mustChangeScreen" class="screen hidden">
+      <div class="card login-card">
+        <span class="brand-logo-chip"><img class="brand-logo" src="logo.png" alt="Versatille Eventos"></span>
+        <div class="login-theme-row"><span class="theme-label" id="themeLabelMustChange">Tema</span><div class="theme-picker" role="group" aria-labelledby="themeLabelMustChange"><button class="theme-btn" type="button" data-theme-pick="a-premium">Premium</button><button class="theme-btn" type="button" data-theme-pick="b-festiva">Festiva</button><button class="theme-btn" type="button" data-theme-pick="c-clara">Clean Clara</button></div></div>
+        <p class="subtitle">Trocar senha temporária</p>
+        <p class="muted">Você entrou com uma senha temporária. Defina sua nova senha para continuar.</p>
+        <form id="mustChangeForm">
+          <label>Nova senha
+            <input id="mustChangePassword" type="password" autocomplete="new-password" required placeholder="••••••••">
+          </label>
+          <label>Confirmar nova senha
+            <input id="mustChangePasswordConfirm" type="password" autocomplete="new-password" required placeholder="••••••••">
+          </label>
+          <button class="primary" type="submit">Salvar e continuar</button>
+          <p id="mustChangeError" class="error"></p>
+          <p id="mustChangeSuccess" class="success" role="status"></p>
+        </form>
+      </div>
+    </section>
+
     <section id="dashboardScreen" class="screen hidden">
       <header class="topbar">
         <div>
@@ -123,6 +170,10 @@
         </div>
 
         <div id="sellerArea" class="hidden">
+          <div class="card" id="sellerEventPickerCard">
+            <div class="eyebrow">EVENTO DE HOJE</div>
+            <div id="sellerEventPicker"><p class="muted">Carregando eventos de hoje...</p></div>
+          </div>
           <button class="primary panel-sell-cta" type="button" data-section="sale">🛒 Nova venda</button>
           <h2>Vendas</h2>
           <div class="grid">
@@ -159,6 +210,6 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js?v=2"></script>
   <script src="print-service.js?v=6"></script>
-  <script src="app.js?v=49"></script>
+  <script src="app.js?v=50"></script>
 </body>
 </html>
