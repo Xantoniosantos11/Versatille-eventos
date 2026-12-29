@@ -1,9 +1,9 @@
-const CACHE = "versatille-pwa-v24";
+const CACHE = "versatille-pwa-v25";
 const ASSETS = [
   "./",
   "./index.html",
   "./style.css?v=11",
-  "./app.js?v=31",
+  "./app.js?v=32",
   "./config.js?v=2",
   "./print-service.js?v=4",
   "./manifest.json?v=2",

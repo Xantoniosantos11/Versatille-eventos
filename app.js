@@ -2649,7 +2649,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=24",
+          "./service-worker.js?v=25",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
@@ -2750,8 +2750,10 @@ function subscribeEventRealtime(eventId){
   try{
     versatilleRealtimeChannel=supabaseClient
       .channel(`versatille-event-${eventId}`)
-      .on("postgres_changes",{event:"*",schema:"public",table:"sales",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
-      .on("postgres_changes",{event:"*",schema:"public",table:"event_stock",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
+      .on("postgres_changes",{event:"INSERT",schema:"public",table:"sales",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
+      .on("postgres_changes",{event:"UPDATE",schema:"public",table:"sales",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
+      .on("postgres_changes",{event:"INSERT",schema:"public",table:"event_stock",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
+      .on("postgres_changes",{event:"UPDATE",schema:"public",table:"event_stock",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
       .subscribe();
   }catch(err){ console.warn("Realtime indisponivel nesta sessao:",err); versatilleRealtimeChannel=null; }
 }
