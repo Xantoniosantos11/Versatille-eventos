@@ -1481,6 +1481,12 @@ async function openNewSale(){
   if(eventResult.error){
     const heroName=document.getElementById("saleEventName"); if(heroName) heroName.textContent="Evento não carregado";
     const infoEl=document.getElementById("saleEventInfo"); if(infoEl) infoEl.textContent = eventResult.error.message;
+    const blockedPill=document.getElementById("saleReleasePill");
+    if(blockedPill){
+      blockedPill.classList.add("blocked");
+      const pillText=blockedPill.querySelector("span:last-child");
+      if(pillText) pillText.textContent="Período não liberado para venda";
+    }
     const formErr=document.getElementById("saleFormError"); if(formErr) formErr.textContent = eventResult.error.message;
     const addBtn=document.getElementById("addSaleItem"); if(addBtn) addBtn.disabled = true;
     const confirmBtn=document.getElementById("confirmSale"); if(confirmBtn) confirmBtn.disabled = true;
@@ -1984,43 +1990,52 @@ async function loadMySellerPeriodStatus(user){
   if(successEl) successEl.textContent = "";
   if(errorEl) errorEl.textContent = "";
 
+  const fresh = await getFreshSellerCurrentPeriod(user);
+  if(fresh.error){
+    statusEl.textContent = fresh.errorMessage;
+    return;
+  }
+  mySellerCurrentPeriodId = fresh.periodId;
+  statusEl.textContent = fresh.statusText;
+  buttonEl.disabled = false;
+}
+
+async function getFreshSellerCurrentPeriod(user){
+  const checkedAt = new Date();
   const { data: sellerEvents, error: sellerError } = await supabaseClient
     .from("event_sellers")
     .select("event_id,events(id,name,status)")
     .eq("user_id", user.id)
     .eq("active", true);
   if(sellerError){
-    statusEl.textContent = "Não foi possível verificar sua liberação no período.";
-    return;
+    return { error: true, errorMessage: "Não foi possível verificar sua liberação no período." };
   }
   const openLink = (sellerEvents || []).find(x => x.events?.status === "ABERTO");
   if(!openLink){
-    statusEl.textContent = "Período encerrado ou indisponível para fechamento.";
-    return;
+    return { error: true, errorMessage: "Período encerrado ou indisponível para fechamento." };
   }
 
   const eventId = openLink.event_id;
-  const now = new Date();
   const [{ data: periods, error: periodError }, { data: access, error: accessError }] = await Promise.all([
     supabaseClient.from("event_operating_periods").select("id,period_start,period_end").eq("event_id", eventId),
     supabaseClient.from("event_seller_period_access").select("period_id,released_at,closed_at").eq("event_id", eventId).eq("seller_id", user.id)
   ]);
   if(periodError || accessError){
-    statusEl.textContent = "Não foi possível verificar sua liberação no período.";
-    return;
+    return { error: true, errorMessage: "Não foi possível verificar sua liberação no período." };
   }
   const accessByPeriod = new Map((access || []).map(a => [a.period_id, a]));
   const currentPeriod = (periods || []).find(p => {
     const a = accessByPeriod.get(p.id);
-    return a?.released_at && !a.closed_at && now >= new Date(p.period_start) && now < new Date(p.period_end);
+    return a?.released_at && !a.closed_at && checkedAt >= new Date(p.period_start) && checkedAt < new Date(p.period_end);
   });
   if(!currentPeriod){
-    statusEl.textContent = "Seu período não está liberado no momento.";
-    return;
+    return { error: true, errorMessage: "Seu período não está liberado no momento." };
   }
-  mySellerCurrentPeriodId = currentPeriod.id;
-  statusEl.textContent = `Liberado para vender em ${openLink.events.name || "evento atual"}.`;
-  buttonEl.disabled = false;
+  return {
+    error: false,
+    periodId: currentPeriod.id,
+    statusText: `Liberado para vender em ${openLink.events.name || "evento atual"}.`
+  };
 }
 
 async function closeMySellerPeriod(){
@@ -2029,17 +2044,25 @@ async function closeMySellerPeriod(){
   const successEl = document.getElementById("closeMySellerPeriodStatus");
   const errorEl = document.getElementById("closeMySellerPeriodError");
   if(!buttonEl || !mySellerCurrentPeriodId) return;
-  if(!confirm("Fechar seu período atual? Você não poderá realizar novas vendas neste período.")) return;
-
-  const periodId = mySellerCurrentPeriodId;
   buttonEl.disabled = true;
   if(successEl) successEl.textContent = "";
   if(errorEl) errorEl.textContent = "";
   try{
     const { data: { user } } = await supabaseClient.auth.getUser();
     if(!user) throw new Error("Sessão expirada. Faça login novamente.");
+    const fresh = await getFreshSellerCurrentPeriod(user);
+    if(fresh.error || fresh.periodId !== mySellerCurrentPeriodId){
+      mySellerCurrentPeriodId = null;
+      if(statusEl) statusEl.textContent = fresh.errorMessage || "Seu período não está liberado no momento.";
+      if(buttonEl) buttonEl.disabled = true;
+      return;
+    }
+    if(!confirm("Fechar seu período atual? Você não poderá realizar novas vendas neste período.")){
+      buttonEl.disabled = false;
+      return;
+    }
     const { error } = await supabaseClient.rpc("close_seller_period", {
-      p_period_id: periodId,
+      p_period_id: fresh.periodId,
       p_seller_id: user.id
     });
     if(error) throw error;
@@ -2878,7 +2901,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=34",
+          "./service-worker.js?v=35",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
