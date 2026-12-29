@@ -201,6 +201,48 @@ async function deleteFinishedEventFromApp() {
 
 const cfg = window.SUPABASE_CONFIG;
 
+/* ===== Temas v46 (Premium/Festiva/Clean Clara) =====
+   Só CSS por variáveis + data-theme na raiz. O seletor vive na topbar
+   (FORA do .content), então clearSessionUi nunca o destrói e trocar de
+   tema não toca em carrinho/sessão. O index já aplica o tema salvo
+   antes da pintura; aqui só sincronizamos botões e troca ao vivo. */
+const THEME_KEY = "versatille_theme";
+const THEME_META = { "a-premium":"#0b0b0d", "b-festiva":"#170b26", "c-clara":"#fff8ec" };
+const THEME_ALIASES = { premium:"a-premium", festiva:"b-festiva", clara:"c-clara" };
+function currentTheme(){
+  const t = document.documentElement.dataset.theme;
+  return (t==="b-festiva"||t==="c-clara"||t==="a-premium") ? t : "a-premium";
+}
+function savedTheme(){
+  try{
+    const raw = localStorage.getItem(THEME_KEY) || localStorage.getItem("versatille-theme") || "";
+    const t = THEME_ALIASES[raw] || raw;
+    return (t==="b-festiva"||t==="c-clara"||t==="a-premium") ? t : "a-premium";
+  }catch(e){ return currentTheme(); }
+}
+function syncThemeButtons(){
+  const cur = currentTheme();
+  document.querySelectorAll("[data-theme-pick]").forEach(b=>{
+    const on = b.dataset.themePick===cur;
+    b.classList.toggle("active",on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+function applyTheme(name, persist=true){
+  const mapped = THEME_ALIASES[name] || name;
+  const t = (mapped==="b-festiva"||mapped==="c-clara"||mapped==="a-premium") ? mapped : "a-premium";
+  document.documentElement.dataset.theme = t;
+  if(persist){ try{ localStorage.setItem(THEME_KEY,t); }catch(e){} }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if(meta) meta.setAttribute("content", THEME_META[t]);
+  syncThemeButtons();
+  syncStatusDotTheme();
+}
+document.querySelectorAll("[data-theme-pick]").forEach(b=>{
+  b.addEventListener("click",()=>applyTheme(b.dataset.themePick));
+});
+applyTheme(savedTheme(), false);
+
 const setupScreen = document.getElementById("setupScreen");
 const setupForm = document.getElementById("setupForm");
 const setupError = document.getElementById("setupError");
@@ -260,6 +302,9 @@ function clearSessionUi(){
   if(panelSubtitle) panelSubtitle.textContent = "Carregando...";
   document.getElementById("admKpis")?.replaceChildren();
   renderBottomNav(null);
+  // Defesa em profundidade: tema mora no <html> (fora do .content), mas
+  // reaplica aqui cobrindo logout/troca/expirada sem apagar a preferência.
+  applyTheme(savedTheme(), false);
   setStatus("Conectado ao Supabase", true);
 }
 function sectionAllowedForRole(section, role){
@@ -271,7 +316,17 @@ function sectionAllowedForRole(section, role){
 
 function setStatus(text, ok=false){
   statusText.textContent = text;
-  statusDot.style.background = ok ? "#55d98a" : "#e0a83b";
+  syncStatusDotTheme(ok);
+}
+function syncStatusDotTheme(ok=true){
+  // Consulta o DOM (não a variável statusDot): applyTheme roda no boot,
+  // antes da declaração de statusDot, e acessar a variável seria TDZ.
+  const dot = document.querySelector("#statusBox .dot") || document.querySelector(".dot");
+  if(!dot) return;
+  const t = currentTheme();
+  if(t==="c-clara"){ dot.style.background = ok ? "#017a03" : "#9a6200"; return; }
+  if(t==="b-festiva"){ dot.style.background = ok ? "#7ef0a0" : "#ffb703"; return; }
+  dot.style.background = ok ? "#55d98a" : "#e0a83b";
 }
 
 function showSetup(){
@@ -293,6 +348,7 @@ function showDashboard(){
 }
 
 async function init(){
+  applyTheme(savedTheme(), false);
   if(!cfg?.url || !cfg.anonKey){
     setStatus("Cole a Publishable key do Supabase para começar.");
     showSetup();
@@ -1419,14 +1475,15 @@ async function openNewSale(){
         <input id="splitPaymentToggle" type="checkbox">
         💳 Dividir pagamento entre vários clientes
       </label>
+      <p class="split-hint">Pagamento único é o caminho comum — dividir é opcional, logo acima.</p>
 
       <div id="singlePaymentArea">
         <label>Forma de pagamento
           <select id="salePayment" class="select">
-            <option value="PIX">PIX</option>
-            <option value="DINHEIRO">Dinheiro</option>
-            <option value="DEBITO">Débito</option>
-            <option value="CREDITO">Crédito</option>
+            <option value="PIX">⚡ PIX</option>
+            <option value="DINHEIRO">💵 Dinheiro</option>
+            <option value="DEBITO">💳 Débito</option>
+            <option value="CREDITO">💳 Crédito</option>
           </select>
         </label>
       </div>
@@ -1571,8 +1628,52 @@ function renderSaleCategoryChips(){
   const host=document.getElementById("saleCategoryChips");
   if(!host) return;
   const cats=["TODOS",...new Set((saleState.products||[]).map(p=>p.category).filter(Boolean))];
-  host.innerHTML=cats.map(c=>`<button type="button" class="chip ${saleState.category===c?'active':''}" data-sale-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("");
+  host.innerHTML=cats.map(c=>`<button type="button" class="chip ${saleState.category===c?'active':''}" data-sale-cat="${escapeHtml(c)}">${categoryEmoji(c)?`${categoryEmoji(c)} `:""}${escapeHtml(c)}</button>`).join("");
   host.querySelectorAll("[data-sale-cat]").forEach(b=>b.onclick=()=>{ saleState.category=b.dataset.saleCat; renderSaleCategoryChips(); renderSaleProductGrid(); });
+}
+/* Mapa oficial de emojis (mock C-Clara): sempre ao lado de nome+preço,
+   nunca carregando informação sozinho. Categorias/pagamento seguem texto. */
+function categoryEmoji(c){
+  const t=String(c||"").toLowerCase();
+  if(t==="todos") return "🍽️";
+  if(/bebida/.test(t)) return "🍺";
+  if(/drink|coquetel/.test(t)) return "🍹";
+  if(/lanche|petisco/.test(t)) return "🍟";
+  return "";
+}
+function paymentEmoji(m){
+  const t=String(m||"").toUpperCase();
+  if(t==="PIX") return "⚡";
+  if(t==="CREDITO"||t==="DEBITO") return "💳";
+  if(t==="DINHEIRO") return "💵";
+  return "";
+}
+/* Emoji do tile derivado no front por palavra-chave (nome/categoria).
+   Só tempero visual: nunca carrega informação sozinho (estoque,
+   liberado/bloqueado e pagamento seguem escritos em texto). */
+function productEmoji(p){
+  const t=`${p.name||""} ${p.category||""}`.toLowerCase();
+  if(/espumante|prosecco|champagne/.test(t)) return "🍾";
+  if(/cervej|beer|chopp/.test(t)) return "🍺";
+  if(/energ[eé]tico|red ?bull|monster/.test(t)) return "⚡";
+  if(/martini/.test(t)) return "🍸";
+  if(/destilad|whisk|vodka|rum|tequila|cacha[çc]a/.test(t)) return "🥃";
+  if(/gin|drink|coquetel|mojito|caipir/.test(t)) return "🍹";
+  if(/vinho/.test(t)) return "🍷";
+  if(/suco|nectar|natural/.test(t)) return "🧃";
+  if(/refrigerante|guaran|cola|coca|pepsi|fanta|soda|limonada/.test(t)) return "🥤";
+  if(/lim[ãa]o|lemon/.test(t)) return "🍋";
+  if(/fritas|batata/.test(t)) return "🍟";
+  if(/hot.?dog|cachorro/.test(t)) return "🌭";
+  if(/hamb[uú]rguer|burger/.test(t)) return "🍔";
+  if(/pizza/.test(t)) return "🍕";
+  if(/petisco|amendoim|espetinho|tapioca|salagad|pastel|por[çc][ãa]o/.test(t)) return "🥜";
+  if(/queijo/.test(t)) return "🧀";
+  if(/doce|chocolate|brigadeiro/.test(t)) return "🍫";
+  if(/sorvete|gelado|a[çc]a[ií]/.test(t)) return "🍦";
+  if(/caf[eé]|expresso/.test(t)) return "☕";
+  if(/água|agua/.test(t)) return "💧";
+  return "🍹";
 }
 function renderSaleProductGrid(){
   const grid=document.getElementById("saleProductGrid");
@@ -1589,7 +1690,7 @@ function renderSaleProductGrid(){
     const low=current!==null && !out && current<=Math.max(minimum,5);
     return `<button type="button" class="prod-tile ${qty?'selected':''} ${out?'out':''} ${low?'low':''}" data-sale-tile="${escapeHtml(p.id)}" ${out?"disabled":""}>
       ${qty?`<span class="prod-qty">${qty}</span>`:""}
-      <span class="prod-icon" aria-hidden="true">🍹</span>
+      <span class="prod-icon" aria-hidden="true">${productEmoji(p)}</span>
       <span class="prod-name">${escapeHtml(p.name)}</span>
       ${p.category?`<span class="prod-cat">${escapeHtml(p.category)}</span>`:""}
       <span class="prod-price">${formatMoney(p.price)}</span>
@@ -1795,10 +1896,10 @@ function renderSplitPayments() {
       <div class="grid">
         <label>Forma
           <select data-split-method="${i}" class="select">
-            <option value="PIX" ${p.method==="PIX"?"selected":""}>PIX</option>
-            <option value="DINHEIRO" ${p.method==="DINHEIRO"?"selected":""}>Dinheiro</option>
-            <option value="DEBITO" ${p.method==="DEBITO"?"selected":""}>Débito</option>
-            <option value="CREDITO" ${p.method==="CREDITO"?"selected":""}>Crédito</option>
+            <option value="PIX" ${p.method==="PIX"?"selected":""}>⚡ PIX</option>
+            <option value="DINHEIRO" ${p.method==="DINHEIRO"?"selected":""}>💵 Dinheiro</option>
+            <option value="DEBITO" ${p.method==="DEBITO"?"selected":""}>💳 Débito</option>
+            <option value="CREDITO" ${p.method==="CREDITO"?"selected":""}>💳 Crédito</option>
           </select>
         </label>
         <label>Valor
@@ -2011,7 +2112,7 @@ async function openMySales(){
     <div id="mySalesPeriodClose" class="card">
       <div class="eyebrow">PERÍODO ATUAL</div>
       <div id="mySalesPeriodStatus" class="muted" style="margin:8px 0 12px">Verificando sua liberação...</div>
-      <button id="closeMySellerPeriodBtn" class="danger-btn" type="button" disabled>Fechar meu período</button>
+      <button id="closeMySellerPeriodBtn" class="period-close-btn" type="button" disabled>Fechar meu período</button>
       <p id="closeMySellerPeriodStatus" class="success" role="status" aria-live="polite"></p>
       <p id="closeMySellerPeriodError" class="error"></p>
     </div>
@@ -2959,7 +3060,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=39",
+          "./service-worker.js?v=40",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
