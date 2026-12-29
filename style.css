@@ -320,3 +320,5 @@ body.has-bottom-nav.sale-page-has-cartbar .content{padding-bottom:190px}
 .period-close-btn:disabled{opacity:.55;cursor:not-allowed}
 .split-hint{font-size:12px;color:var(--muted);margin-top:4px}
 .login-create-link{display:block;text-align:center;margin-top:12px;font-size:13px;font-weight:700;color:var(--gold-text,var(--accent));text-decoration:none}
+.login-forgot-link{display:block;width:100%;text-align:center;margin-top:8px;font-size:13px;font-weight:700;color:var(--gold-text,var(--accent));background:none;border:0;padding:8px 4px;min-height:44px;cursor:pointer}
+.login-forgot-link:active{transform:translateY(1px)}

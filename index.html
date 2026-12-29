@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="icon" href="icon.svg?v=3">
   <title>Versatille Eventos</title>
-  <link rel="stylesheet" href="style.css?v=16">
+  <link rel="stylesheet" href="style.css?v=17">
 </head>
 <body><div id="eventOperationsControls"></div>
   <main id="app">
@@ -48,7 +48,45 @@
           </label>
           <button class="primary" type="submit">Entrar</button>
           <a class="login-create-link" href="#" onclick="return false">Ainda não tenho conta · Criar conta</a>
+          <button class="login-forgot-link" id="forgotPasswordBtn" type="button">Esqueci minha senha</button>
           <p id="loginError" class="error"></p>
+        </form>
+      </div>
+    </section>
+
+    <section id="recoverScreen" class="screen hidden">
+      <div class="card login-card">
+        <span class="brand-logo-chip"><img class="brand-logo" src="logo.png" alt="Versatille Eventos"></span>
+        <div class="login-theme-row"><span class="theme-label" id="themeLabelRecover">Tema</span><div class="theme-picker" role="group" aria-labelledby="themeLabelRecover"><button class="theme-btn" type="button" data-theme-pick="a-premium">Premium</button><button class="theme-btn" type="button" data-theme-pick="b-festiva">Festiva</button><button class="theme-btn" type="button" data-theme-pick="c-clara">Clean Clara</button></div></div>
+        <p class="subtitle">Recuperar senha</p>
+        <p class="muted">Digite o e-mail real da sua conta. Enviaremos um link para você definir uma nova senha.</p>
+        <form id="recoverForm">
+          <label>E-mail
+            <input id="recoverEmail" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" required placeholder="seu@email.com">
+          </label>
+          <button class="primary" type="submit">Enviar link de recuperação</button>
+          <button class="login-forgot-link" id="recoverBackBtn" type="button">Voltar ao login</button>
+          <p id="recoverError" class="error"></p>
+          <p id="recoverSuccess" class="success" role="status"></p>
+        </form>
+      </div>
+    </section>
+
+    <section id="resetScreen" class="screen hidden">
+      <div class="card login-card">
+        <span class="brand-logo-chip"><img class="brand-logo" src="logo.png" alt="Versatille Eventos"></span>
+        <div class="login-theme-row"><span class="theme-label" id="themeLabelReset">Tema</span><div class="theme-picker" role="group" aria-labelledby="themeLabelReset"><button class="theme-btn" type="button" data-theme-pick="a-premium">Premium</button><button class="theme-btn" type="button" data-theme-pick="b-festiva">Festiva</button><button class="theme-btn" type="button" data-theme-pick="c-clara">Clean Clara</button></div></div>
+        <p class="subtitle">Definir nova senha</p>
+        <form id="resetForm">
+          <label>Nova senha
+            <input id="resetPassword" type="password" autocomplete="new-password" required placeholder="••••••••">
+          </label>
+          <label>Confirmar nova senha
+            <input id="resetPasswordConfirm" type="password" autocomplete="new-password" required placeholder="••••••••">
+          </label>
+          <button class="primary" type="submit">Salvar nova senha</button>
+          <p id="resetError" class="error"></p>
+          <p id="resetSuccess" class="success" role="status"></p>
         </form>
       </div>
     </section>
@@ -121,6 +159,6 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js?v=2"></script>
   <script src="print-service.js?v=6"></script>
-  <script src="app.js?v=48"></script>
+  <script src="app.js?v=49"></script>
 </body>
 </html>

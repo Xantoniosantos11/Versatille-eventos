@@ -201,7 +201,7 @@ async function deleteFinishedEventFromApp() {
 
 const cfg = window.SUPABASE_CONFIG;
 
-/* ===== Temas v48 (Premium/Festiva/Clean Clara) =====
+/* ===== Temas v49 (Premium/Festiva/Clean Clara) =====
    Só CSS por variáveis + data-theme na raiz. O seletor vive na topbar
    (FORA do .content), então clearSessionUi nunca o destrói e trocar de
    tema não toca em carrinho/sessão. O index já aplica o tema salvo
@@ -248,6 +248,19 @@ const setupScreen = document.getElementById("setupScreen");
 const setupForm = document.getElementById("setupForm");
 const setupError = document.getElementById("setupError");
 const loginScreen = document.getElementById("loginScreen");
+const recoverScreen = document.getElementById("recoverScreen");
+const resetScreen = document.getElementById("resetScreen");
+const recoverForm = document.getElementById("recoverForm");
+const recoverEmail = document.getElementById("recoverEmail");
+const recoverError = document.getElementById("recoverError");
+const recoverSuccess = document.getElementById("recoverSuccess");
+const forgotPasswordBtn = document.getElementById("forgotPasswordBtn");
+const recoverBackBtn = document.getElementById("recoverBackBtn");
+const resetForm = document.getElementById("resetForm");
+const resetPasswordInput = document.getElementById("resetPassword");
+const resetPasswordConfirmInput = document.getElementById("resetPasswordConfirm");
+const resetError = document.getElementById("resetError");
+const resetSuccess = document.getElementById("resetSuccess");
 const dashboardScreen = document.getElementById("dashboardScreen");
 const loginForm = document.getElementById("loginForm");
 const loginError = document.getElementById("loginError");
@@ -333,19 +346,63 @@ function syncStatusDotTheme(ok=true){
 function showSetup(){
   setupScreen.classList.remove("hidden");
   loginScreen.classList.add("hidden");
+  recoverScreen?.classList.add("hidden");
+  resetScreen?.classList.add("hidden");
   dashboardScreen.classList.add("hidden");
 }
 
 function showLogin(){
   clearSessionUi();
   setupScreen.classList.add("hidden");
+  recoverScreen?.classList.add("hidden");
+  resetScreen?.classList.add("hidden");
   loginScreen.classList.remove("hidden");
   dashboardScreen.classList.add("hidden");
 }
 
 function showDashboard(){
   loginScreen.classList.add("hidden");
+  recoverScreen?.classList.add("hidden");
+  resetScreen?.classList.add("hidden");
   dashboardScreen.classList.remove("hidden");
+}
+
+/* ===== Recovery v49 (só e-mail real; mock não dispara e-mail) =====
+   Detecção antes do loadProfile normal: evento PASSWORD_RECOVERY ou
+   retorno com hash type=recovery. Sessão de recovery expirada mostra
+   mensagem clara, sem TypeError. */
+let recoveryPending = false;
+function isRecoveryReturn(){
+  try{
+    const h = window.location.hash || "";
+    if(/(^|[#&])type=recovery(&|$)/.test(h)) return true;
+    const p = new URLSearchParams(window.location.search || "");
+    if(p.get("type") === "recovery") return true;
+  }catch(e){}
+  return false;
+}
+function showRecover(){
+  if(recoverError) recoverError.textContent = "";
+  if(recoverSuccess) recoverSuccess.textContent = "";
+  setupScreen.classList.add("hidden");
+  loginScreen.classList.add("hidden");
+  resetScreen?.classList.add("hidden");
+  dashboardScreen.classList.add("hidden");
+  recoverScreen?.classList.remove("hidden");
+  try{ recoverEmail?.focus(); }catch(e){}
+}
+function showReset(message=""){
+  if(resetError) resetError.textContent = message || "";
+  if(resetSuccess) resetSuccess.textContent = "";
+  setupScreen.classList.add("hidden");
+  loginScreen.classList.add("hidden");
+  recoverScreen?.classList.add("hidden");
+  dashboardScreen.classList.add("hidden");
+  resetScreen?.classList.remove("hidden");
+  try{ resetPasswordInput?.focus(); }catch(e){}
+}
+function clearRecoveryHash(){
+  try{ history.replaceState(null, "", window.location.pathname + window.location.search); }catch(e){}
 }
 
 async function init(){
@@ -360,8 +417,11 @@ async function init(){
   window.supabaseClient = supabaseClient;
   setStatus("Conectado ao Supabase", true);
 
+  recoveryPending = isRecoveryReturn();
   const {data:{session}} = await supabaseClient.auth.getSession();
-  if(session) await loadProfile(session.user);
+  if(recoveryPending && session) showReset();
+  else if(recoveryPending && !session) showReset("Link de recuperação expirado ou inválido. Peça um novo link no login.");
+  else if(session) await loadProfile(session.user);
   else showLogin();
 
   supabaseClient.auth.onAuthStateChange(async (event, session)=>{
@@ -369,6 +429,11 @@ async function init(){
       // Sem setAuth, postgres_changes roda como anon e as policies de
       // authenticated filtram tudo silenciosamente (nenhum evento chega).
       try{ await supabaseClient.realtime?.setAuth?.(session.access_token); }catch(err){ console.warn("Realtime setAuth:",err); }
+    }
+    if(event === "PASSWORD_RECOVERY" || recoveryPending){
+      recoveryPending = true;
+      if(session) showReset();
+      return;
     }
     if(session) await loadProfile(session.user);
     else showLogin();
@@ -453,6 +518,66 @@ logoutBtn.addEventListener("click", async ()=>{
   clearSessionUi();
   await supabaseClient.auth.signOut();
   showLogin();
+});
+
+forgotPasswordBtn?.addEventListener("click", ()=>showRecover());
+recoverBackBtn?.addEventListener("click", ()=>showLogin());
+
+recoverForm?.addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if(recoverError) recoverError.textContent = "";
+  if(recoverSuccess) recoverSuccess.textContent = "";
+  if(!supabaseClient){
+    if(recoverError) recoverError.textContent = "Configure o Supabase primeiro.";
+    return;
+  }
+  const email = (recoverEmail?.value || "").trim().toLowerCase();
+  if(!email || !email.includes("@")){
+    if(recoverError) recoverError.textContent = "Digite um e-mail real válido.";
+    return;
+  }
+  const redirectTo = window.location.origin + window.location.pathname;
+  const {error} = await supabaseClient.auth.resetPasswordForEmail(email, {redirectTo});
+  if(error){
+    if(recoverError) recoverError.textContent = "Não foi possível enviar o link agora. Confira o e-mail e tente de novo.";
+    return;
+  }
+  if(recoverSuccess) recoverSuccess.textContent = "Se o e-mail estiver cadastrado, enviamos um link para definir a nova senha. Confira sua caixa de entrada.";
+});
+
+resetForm?.addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if(resetError) resetError.textContent = "";
+  if(resetSuccess) resetSuccess.textContent = "";
+  if(!supabaseClient){
+    if(resetError) resetError.textContent = "Configure o Supabase primeiro.";
+    return;
+  }
+  const nova = resetPasswordInput?.value || "";
+  const confirma = resetPasswordConfirmInput?.value || "";
+  if(nova.length < 6){
+    if(resetError) resetError.textContent = "A nova senha precisa ter pelo menos 6 caracteres.";
+    return;
+  }
+  if(nova !== confirma){
+    if(resetError) resetError.textContent = "As senhas não conferem.";
+    return;
+  }
+  const {data:{session}} = await supabaseClient.auth.getSession();
+  if(!session){
+    if(resetError) resetError.textContent = "Sessão de recuperação expirada. Peça um novo link no login.";
+    recoveryPending = false;
+    return;
+  }
+  const {error} = await supabaseClient.auth.updateUser({password: nova});
+  if(error){
+    if(resetError) resetError.textContent = "Não foi possível salvar a nova senha. Peça um novo link e tente de novo.";
+    return;
+  }
+  recoveryPending = false;
+  clearRecoveryHash();
+  if(resetSuccess) resetSuccess.textContent = "Senha atualizada. Entrando...";
+  await loadProfile(session.user);
 });
 
 
@@ -3061,7 +3186,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=42",
+          "./service-worker.js?v=43",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
