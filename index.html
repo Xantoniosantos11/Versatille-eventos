@@ -14,13 +14,13 @@
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="icon" href="icon.svg?v=3">
   <title>Versatille Eventos</title>
-  <link rel="stylesheet" href="style.css?v=15">
+  <link rel="stylesheet" href="style.css?v=16">
 </head>
 <body><div id="eventOperationsControls"></div>
   <main id="app">
     <section id="setupScreen" class="screen hidden">
       <div class="card login-card">
-        <img class="brand-logo" src="logo.png" alt="Versatille Eventos">
+        <span class="brand-logo-chip"><img class="brand-logo" src="logo.png" alt="Versatille Eventos"></span>
         <p class="subtitle">Configuração inicial</p>
         <p class="muted">Cole abaixo a Publishable key copiada do Supabase. Ela é uma chave pública.</p>
         <form id="setupForm">
@@ -35,7 +35,8 @@
 
     <section id="loginScreen" class="screen">
       <div class="card login-card">
-        <img class="brand-logo" src="logo.png" alt="Versatille Eventos">
+        <span class="brand-logo-chip"><img class="brand-logo" src="logo.png" alt="Versatille Eventos"></span>
+        <div class="login-theme-row"><span class="theme-label" id="themeLabelLogin">Tema</span><div class="theme-picker" role="group" aria-labelledby="themeLabelLogin"><button class="theme-btn" type="button" data-theme-pick="a-premium">Premium</button><button class="theme-btn" type="button" data-theme-pick="b-festiva">Festiva</button><button class="theme-btn" type="button" data-theme-pick="c-clara">Clean Clara</button></div></div>
         <p class="subtitle">Gestão de vendas e estoque</p>
 
         <form id="loginForm">
@@ -55,7 +56,7 @@
     <section id="dashboardScreen" class="screen hidden">
       <header class="topbar">
         <div>
-          <img class="brand-logo small" src="logo.png" alt="Versatille Eventos">
+          <span class="brand-logo-chip small"><img class="brand-logo small" src="logo.png" alt="Versatille Eventos"></span>
           <div id="userInfo" class="muted"></div>
         </div>
         <div class="topbar-actions"><span class="theme-label" id="themeLabel">Tema</span><div class="theme-picker" role="group" aria-labelledby="themeLabel"><button class="theme-btn" type="button" data-theme-pick="a-premium">Premium</button><button class="theme-btn" type="button" data-theme-pick="b-festiva">Festiva</button><button class="theme-btn" type="button" data-theme-pick="c-clara">Clean Clara</button></div><button id="installAppBtn" class="ghost hidden" type="button">📲 Instalar</button><button id="logoutBtn" class="ghost" type="button">Sair</button></div>
@@ -120,6 +121,6 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js?v=2"></script>
   <script src="print-service.js?v=6"></script>
-  <script src="app.js?v=46"></script>
+  <script src="app.js?v=47"></script>
 </body>
 </html>

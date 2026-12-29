@@ -300,7 +300,15 @@ body.has-bottom-nav.sale-page-has-cartbar .content{padding-bottom:190px}
 .theme-picker .theme-btn{min-height:44px;padding:9px 12px;border-radius:999px;background:var(--ghost-bg);color:var(--ghost-text);border:1px solid var(--line);font-weight:800;font-size:12px}
 .theme-picker .theme-btn.active{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .theme-label{font-size:12px;font-weight:800;color:var(--muted);letter-spacing:1px}
-[data-theme="c-clara"] .brand-logo{filter:drop-shadow(0 6px 18px var(--logo-glow))}
+/* v47 recheck: na Clara a logo oficial (partes brancas) vai sobre chip escuro.
+   Só apresentação/respiração — arquivo e cor da logo intocados. Premium/Festiva
+   mantêm a logo direta, sem chip. */
+.brand-logo-chip{display:block}
+[data-theme="c-clara"] .brand-logo-chip{background:#14141a;border:1px solid var(--line);border-radius:18px;padding:14px 18px 10px;margin:2px auto 14px;box-shadow:var(--shadow-card)}
+[data-theme="c-clara"] .brand-logo-chip .brand-logo{margin:0 auto}
+[data-theme="c-clara"] .brand-logo-chip.small{display:inline-block;padding:8px 12px 6px;margin:0}
+[data-theme="c-clara"] .brand-logo-chip.small .brand-logo{margin:0}
+.login-theme-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
 [data-theme="b-festiva"] .prod-tile{box-shadow:0 6px 18px rgba(122,30,110,.25)}
 [data-theme="c-clara"] .prod-tile{box-shadow:0 4px 14px rgba(120,100,40,.10)}
 [data-theme="c-clara"] .prod-tile.selected{border-width:2px;border-color:var(--ok)}
