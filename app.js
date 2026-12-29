@@ -2061,8 +2061,15 @@ async function closeMySellerPeriod(){
       buttonEl.disabled = false;
       return;
     }
+    const freshAfterConfirm = await getFreshSellerCurrentPeriod(user);
+    if(freshAfterConfirm.error || freshAfterConfirm.periodId !== mySellerCurrentPeriodId){
+      mySellerCurrentPeriodId = null;
+      if(statusEl) statusEl.textContent = freshAfterConfirm.errorMessage || "Seu período não está liberado no momento.";
+      if(buttonEl) buttonEl.disabled = true;
+      return;
+    }
     const { error } = await supabaseClient.rpc("close_seller_period", {
-      p_period_id: fresh.periodId,
+      p_period_id: freshAfterConfirm.periodId,
       p_seller_id: user.id
     });
     if(error) throw error;
@@ -2901,7 +2908,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=35",
+          "./service-worker.js?v=36",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
