@@ -1468,18 +1468,29 @@ async function openNewSale(){
   renderSplitPayments();
 
   const eventResult = await getSellerEvent();
+  // Se a sessão caiu durante o await (ex.: token inválido -> SIGNED_OUT ->
+  // showLogin), o HTML da venda já foi destruído pelo clearSessionUi.
+  // Sair sem escrever em nós mortos; o login já mostra a tela de entrada.
+  const saleGridNode = document.getElementById("saleProductGrid");
+  if(!saleGridNode || !document.contains(saleGridNode)){
+    if(!document.getElementById("loginScreen")?.classList.contains("hidden")){
+      loginError.textContent = "Sessão expirada. Faça login novamente.";
+    }
+    return;
+  }
   if(eventResult.error){
     const heroName=document.getElementById("saleEventName"); if(heroName) heroName.textContent="Evento não carregado";
-    document.getElementById("saleEventInfo").textContent = eventResult.error.message;
-    document.getElementById("saleFormError").textContent = eventResult.error.message;
-    document.getElementById("addSaleItem").disabled = true;
-    document.getElementById("confirmSale").disabled = true;
+    const infoEl=document.getElementById("saleEventInfo"); if(infoEl) infoEl.textContent = eventResult.error.message;
+    const formErr=document.getElementById("saleFormError"); if(formErr) formErr.textContent = eventResult.error.message;
+    const addBtn=document.getElementById("addSaleItem"); if(addBtn) addBtn.disabled = true;
+    const confirmBtn=document.getElementById("confirmSale"); if(confirmBtn) confirmBtn.disabled = true;
     return;
   }
 
   saleState.event = eventResult.event;
-  document.getElementById("saleEventName").textContent = eventResult.event.name;
-  document.getElementById("saleEventInfo").textContent =
+  const saleNameEl=document.getElementById("saleEventName"); if(saleNameEl) saleNameEl.textContent = eventResult.event.name;
+  const saleInfoEl=document.getElementById("saleEventInfo");
+  if(saleInfoEl) saleInfoEl.textContent =
     `${eventResult.event.name} • ${formatDate(eventResult.event.event_date)}`;
   const pill=document.getElementById("saleReleasePill");
   if(pill){ pill.classList.remove("blocked"); pill.querySelector("span:last-child").textContent="Período atual liberado para venda"; }
@@ -1498,10 +1509,13 @@ async function loadSaleProducts(){
     .eq("active", true)
     .order("name", { ascending: true });
 
+  // Mesma proteção do openNewSale: se o DOM da venda sumiu durante o await
+  // (sessão expirada -> login), não escrever em nós mortos.
+  if(!select || !document.contains(select)) return;
   if(error){
     select.innerHTML = `<option value="">Erro ao carregar produtos</option>`;
-    document.getElementById("saleFormError").textContent =
-      "Não foi possível carregar os produtos: " + error.message;
+    const formErr=document.getElementById("saleFormError");
+    if(formErr) formErr.textContent = "Não foi possível carregar os produtos: " + error.message;
     return;
   }
 
@@ -1510,14 +1524,17 @@ async function loadSaleProducts(){
   saleState.stockLoaded=false;
   if(saleState.event?.id){
     const {data:stockData,error:stockError}=await supabaseClient.from("event_stock").select("product_id,current_quantity,minimum_quantity").eq("event_id",saleState.event.id);
+    if(!document.contains(document.getElementById("saleProductGrid"))) return;
     if(stockError){
       saleState.stockByProduct={};
-      document.getElementById("saleFormError").textContent="Não foi possível confirmar o estoque. Atualize a tela antes de registrar a venda.";
+      const formErr=document.getElementById("saleFormError");
+      if(formErr) formErr.textContent="Não foi possível confirmar o estoque. Atualize a tela antes de registrar a venda.";
     } else {
       saleState.stockByProduct=Object.fromEntries((stockData||[]).map(x=>[x.product_id,{current:Number(x.current_quantity),minimum:Number(x.minimum_quantity)}]));
       saleState.stockLoaded=true;
     }
   }
+  if(!document.contains(select)) return;
   renderSaleCategoryChips();
   renderSaleProductGrid();
 
@@ -2768,7 +2785,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=32",
+          "./service-worker.js?v=33",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
