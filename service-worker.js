@@ -1,11 +1,12 @@
-const CACHE = "versatille-pwa-v44";
+const CACHE = "versatille-pwa-v45";
 const ASSETS = [
   "./",
   "./index.html",
   "./style.css?v=17",
-  "./app.js?v=50",
+  "./app.js?v=51",
   "./config.js?v=2",
   "./print-service.js?v=6",
+  "./vendor/html-to-image.min.js?v=1",
   "./manifest.json?v=3",
   "./logo.png",
   "./icon.svg?v=3",

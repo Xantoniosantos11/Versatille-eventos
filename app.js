@@ -339,7 +339,7 @@ function clearSessionUi(){
   setStatus("Conectado ao Supabase", true);
 }
 function sectionAllowedForRole(section, role){
-  if(role === "ADM") return ["events","products","stock","users","reports"].includes(section);
+  if(role === "ADM") return ["events","products","stock","users","reports","settlement"].includes(section);
   if(role === "VENDEDOR") return ["sale","mySales"].includes(section);
   if(role === "ORGANIZACAO") return section === "organizationDashboard";
   return false;
@@ -865,6 +865,7 @@ async function handleDashboardSection(section){
   else if(section === "mySales") await openMySales();
   else if(section === "organizationDashboard") await openOrganizationDashboard();
   else if(section === "reports") await openReports();
+  else if(section === "settlement") await openSettlement();
   else alert(`Módulo "${section}" será construído na próxima etapa.`);
 }
 
@@ -3473,7 +3474,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=44",
+          "./service-worker.js?v=45",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
@@ -3638,5 +3639,985 @@ async function refreshSaleStockFromRealtime(){
   return saleStockRefreshInFlight;
 }
 
+/* ===== ACERTO ADM (FRONT, local — BACK-ACERTO pendente de validação) =====
+   Entrada só pelo card "Acerto" em #admArea (data-section="settlement");
+   allowlist ADM em sectionAllowedForRole + dispatcher. Garçom/organização
+   não veem o card e o allowlist barra qualquer chamada direta.
+   Sem 6º item na navegação inferior (ADM segue com 5 itens).
+
+   Contrato REAL do BACK-ACERTO (validado pela Sol; migration
+   20261229205528 aplicada — 5 tabelas settlement ADM-only + RPCs):
+   - settlement_team(event_id, user_id, machine_serial nullable, is_leader,
+     active) UNIQUE(event_id,user_id), máx. 1 líder ativo/evento (índice
+     parcial). ADM lê/grava direto (RLS is_admin); garçom/org sem acesso.
+   - settlement_configs(event_id PK, waiter_percent=8, leader_percent=2,
+     leader_tiers jsonb 2000/3000/5000=20/30/50). Default criado sob demanda
+     no close se ausente. Front lê a config (fallback = default) e a prévia
+     usa os mesmos percentuais/faixas — sem tela de config.
+   - RPC create_settlement_entry(p_event_id,p_seller_id,p_entry_type,
+     p_amount,p_reason,p_client_mutation_id): append-only, idempotente por
+     (event,seller,client_mutation_id) — 1 id por envio do Anotar (espírito
+     08A). AJUSTE exige reason e valor ≠ 0; demais > 0. Recusa pós-fechamento.
+   - RPC create_settlement_payment(p_event_id,p_seller_id,
+     p_beneficiary_type,p_amount,p_method,p_paid_at,p_notes,
+     p_client_mutation_id): beneficiário ORGANIZACAO/LIDER, método PIX/
+     DINHEIRO, valor > 0, idempotente, recusa pós-fechamento.
+   - RPC close_settlement(p_event_id,p_seller_id) → settlement_closures:
+     snapshot imutável por garçom/evento (config+inputs+payments snapshots);
+     recusa evento FECHADO/CANCELADO e acerto já fechado. NÃO fecha o evento
+     (isso segue sendo close_event na tela de Eventos).
+   - RPC get_settlement_waiter_receipt(p_event_id,p_seller_id) só ADM:
+     valores abertos do snapshot + machine_serial. Comprovante do garçom
+     fechado sai daqui (nunca do cálculo local).
+   - RPC get_settlement_organization_report(p_event_id): whitelist SEM
+     coluna do líder (commission_label_10pct = 8% arredondado + 2%). Fonte
+     do comprovante da organização quando o acerto está fechado.
+   AJUSTE compensatório entra só como registro no snapshot (inputs_snapshot)
+   — SEM efeito na fórmula do repasse (correção de valor = tipo certo ou
+   novo pagamento, antes de fechar). Venda/cartão NÃO são digitados: vêm de
+   sales/payments CONFIRMADAS (cartão = CRÉDITO+DÉBITO+PIX do sistema +
+   VOUCHER manual; premissa PIX registrada no backend).
+   Aritmética da prévia espelha o backend: comissão garçom % arredondada p/
+   real inteiro; líder % com centavos; paga = maior faixa com
+   min_net_sales <= venda líquida (não cumulativa); repasse/falta com
+   sinal, sem clamp. Impressora de venda fora de escopo: comprovante usa
+   html-to-image empacotado (vendor/) com fallback printDocument. */
+const SETTLEMENT_PENDING_MSG = "Backend do Acerto indisponível no momento (RPCs de acerto não responderam). Nada foi gravado — tente de novo em instantes; se persistir, avise o suporte.";
+const SETTLEMENT_CONFIG_DEFAULT = {waiter_percent:8, leader_percent:2, leader_tiers:[{min_net_sales:2000,amount:20},{min_net_sales:3000,amount:30},{min_net_sales:5000,amount:50}]};
+const SETTLEMENT_KINDS = [
+  ["ESTORNO","Estorno"],
+  ["VOUCHER","Voucher"],
+  ["ADIANTAMENTO","Adiantamento"],
+  ["CONSUMO","Consumo"],
+  ["AJUSTE","Ajuste (+/−)"]
+];
+const SETTLEMENT_STATE = {
+  eventId:null, event:null, sellers:[], teamBySeller:{}, leaderId:null,
+  entriesBySeller:{}, paymentsBySeller:{}, closuresBySeller:{}, config:null,
+  backendOk:false, backendChecked:false,
+  annotateSellerId:null, annotateBatchId:null, annotateSending:false,
+  paySellerId:null, payBatchId:null, paySending:false,
+  closeSellerId:null, closeSending:false,
+  closed:false, loadedAt:null
+};
+function settlementIsBackendMissingError(error){
+  if(!error) return false;
+  const code=String(error.code||"");
+  const msg=String(error.message||"");
+  return code==="PGRST202" || code==="PGRST205" || code==="42P01" || code==="PGRST204" ||
+    /Could not find the (table|function)/i.test(msg) ||
+    (/settlement_(team|entries|payments|closures|configs)/i.test(msg) && /does not exist|Could not find/i.test(msg));
+}
+function settlementMoneyToCents(v){
+  const n=Number(v);
+  if(!Number.isFinite(n)) return 0;
+  return Math.round(n*100);
+}
+function settlementNewUuid(){
+  if(globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  const b=new Uint8Array(16);
+  try{ (globalThis.crypto||window.crypto)?.getRandomValues?.(b); }catch(e){}
+  b[6]=(b[6]&0x0f)|0x40; b[8]=(b[8]&0x3f)|0x80;
+  const h=[...b].map(x=>x.toString(16).padStart(2,"0")).join("");
+  return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+}
+function settlementCentsToMoney(cents){
+  return formatMoney(Number(cents||0)/100);
+}
+function settlementParseExpression(raw){
+  /* Parser de expressões manuais tipo "2450+3678": aceita +, -, vírgula/ponto
+     como separador decimal pt-BR, espaços. Rejeita qualquer outra coisa.
+     Retorna centavos inteiros (signed) ou null se inválida/vazia. */
+  const s=String(raw??"").trim();
+  if(!s) return null;
+  if(!/^[0-9.,+\-\s]+$/.test(s)) return null;
+  const compact=s.replace(/\s+/g,"");
+  if(!/[0-9]/.test(compact)) return null;
+  const terms=compact.match(/[+-]?[^+-]+/g);
+  if(!terms || terms.join("")!==compact) return null;
+  let totalCents=0;
+  for(const term of terms){
+    let t=term;
+    let sign=1;
+    if(t.startsWith("+")){ t=t.slice(1); }
+    else if(t.startsWith("-")){ sign=-1; t=t.slice(1); }
+    if(!t || !/^[0-9][0-9.,]*$/.test(t)) return null;
+    let normalized;
+    const lastComma=t.lastIndexOf(",");
+    const lastDot=t.lastIndexOf(".");
+    if(lastComma>-1 && lastDot>-1){
+      const decSep=lastComma>lastDot?",":".";
+      const thouSep=decSep===","?".":",";
+      const clean=t.split(thouSep).join("");
+      const parts=clean.split(decSep);
+      if(parts.length!==2 || !/^\d+$/.test(parts[0]) || !/^\d{1,2}$/.test(parts[1])) return null;
+      normalized=`${parts[0]}.${parts[1].padEnd(2,"0")}`;
+    } else if(lastComma>-1){
+      const parts=t.split(",");
+      if(parts.length!==2 || !/^\d+$/.test(parts[0]) || !/^\d{1,2}$/.test(parts[1])) return null;
+      normalized=`${parts[0]}.${parts[1].padEnd(2,"0")}`;
+    } else if(lastDot>-1){
+      const parts=t.split(".");
+      if(parts.length===2 && /^\d{1,2}$/.test(parts[1])){
+        normalized=`${parts[0]}.${parts[1].padEnd(2,"0")}`;
+      } else if(parts.every(p=>/^\d+$/.test(p)) && parts.length>1){
+        normalized=parts.join("");
+      } else return null;
+    } else {
+      if(!/^\d+$/.test(t)) return null;
+      normalized=t;
+    }
+    const value=Number(normalized);
+    if(!Number.isFinite(value) || value<0) return null;
+    totalCents+=sign*Math.round(value*100);
+  }
+  if(!Number.isFinite(totalCents)) return null;
+  return totalCents;
+}
+function settlementRound2(cents){
+  return Math.round(Number(cents||0))/100;
+}
+function settlementFeeForNet(netCents){
+  const net=Number(netCents||0)/100;
+  const tiers=SETTLEMENT_STATE.config?.leader_tiers||SETTLEMENT_CONFIG_DEFAULT.leader_tiers;
+  let best=0;
+  (Array.isArray(tiers)?tiers:[]).forEach(t=>{
+    const min=Number(t?.min_net_sales);
+    const amt=Number(t?.amount);
+    if(Number.isFinite(min)&&Number.isFinite(amt)&&net>=min&&amt>best) best=amt;
+  });
+  return Math.round(best*100);
+}
+function settlementCompute(sellerId){
+  const st=SETTLEMENT_STATE;
+  const sys=st.systemBySeller?.[sellerId] || {grossCents:0,creditCents:0,debitCents:0,pixCents:0,cashCents:0,cardCents:0,salesCount:0};
+  const manual={ESTORNO:0,VOUCHER:0,ADIANTAMENTO:0,CONSUMO:0,AJUSTE:0};
+  (st.entriesBySeller?.[sellerId]||[]).forEach(e=>{
+    const kind=String(e.entry_type||e.kind||"").toUpperCase();
+    if(kind in manual) manual[kind]+=settlementMoneyToCents(e.amount);
+  });
+  const grossCents=Math.round(sys.grossCents||0);
+  const estornoCents=Math.round(manual.ESTORNO||0);
+  const netCents=grossCents-estornoCents;
+  const voucherCents=Math.round(manual.VOUCHER||0);
+  const cardCents=Math.round(sys.cardCents||0)+voucherCents;
+  const cfg=SETTLEMENT_STATE.config||SETTLEMENT_CONFIG_DEFAULT;
+  const waiterPctRaw=Number(cfg.waiter_percent);
+  const leaderPctRaw=Number(cfg.leader_percent);
+  const waiterPct=Number.isFinite(waiterPctRaw)?waiterPctRaw:8;
+  const leaderPct=Number.isFinite(leaderPctRaw)?leaderPctRaw:2;
+  const waiterCommissionCentsReal=Math.round((netCents/100)*(waiterPct/100))*100;
+  const leaderCommissionCents=Math.round(netCents*(leaderPct/100));
+  const feeCents=settlementFeeForNet(netCents);
+  const advanceCents=Math.round(manual.ADIANTAMENTO||0);
+  const consumptionCents=Math.round(manual.CONSUMO||0);
+  const adjustmentCents=Math.round(manual.AJUSTE||0);
+  const commissionTotalCents=waiterCommissionCentsReal+leaderCommissionCents;
+  const orgTransferCents=netCents-cardCents-commissionTotalCents+advanceCents+consumptionCents;
+  const leaderTransferCents=leaderCommissionCents+feeCents;
+  const totalToDeliverCents=orgTransferCents+leaderTransferCents;
+  let orgPaidCashCents=0, orgPaidPixCents=0, leaderPaidCents=0;
+  (st.paymentsBySeller?.[sellerId]||[]).forEach(p=>{
+    const amt=settlementMoneyToCents(p.amount);
+    if(p.beneficiary_type==="ORGANIZACAO"){
+      if(p.method==="PIX") orgPaidPixCents+=amt; else orgPaidCashCents+=amt;
+    } else if(p.beneficiary_type==="LIDER"){
+      leaderPaidCents+=amt;
+    }
+  });
+  const orgPaidCents=orgPaidCashCents+orgPaidPixCents;
+  const orgShortfallCents=orgTransferCents-orgPaidCents;
+  const leaderShortfallCents=leaderTransferCents-leaderPaidCents;
+  return {
+    sellerId, grossCents, estornoCents, netCents,
+    creditCents:Math.round(sys.creditCents||0), debitCents:Math.round(sys.debitCents||0),
+    pixCents:Math.round(sys.pixCents||0), cashCents:Math.round(sys.cashCents||0),
+    voucherCents, cardCents,
+    waiterCommissionCents:waiterCommissionCentsReal,
+    leaderCommissionCents, feeCents,
+    advanceCents, consumptionCents, adjustmentCents, waiterPercent:waiterPct, leaderPercent:leaderPct,
+    commissionTotalCents, orgTransferCents, leaderTransferCents, totalToDeliverCents,
+    orgPaidCashCents, orgPaidPixCents, orgPaidCents, orgShortfallCents,
+    leaderPaidCents, leaderShortfallCents,
+    leaderStatus:leaderShortfallCents===0?"PAGO":"PENDENTE",
+    salesCount:sys.salesCount||0,
+    closed:!!st.closuresBySeller?.[sellerId],
+    closure:st.closuresBySeller?.[sellerId]||null
+  };
+}
+function settlementRow(label,valueCents,strong){
+  return `<div class="settlement-line${strong?" settlement-line-strong":""}"><span>${escapeHtml(label)}</span><strong>${settlementCentsToMoney(valueCents)}</strong></div>`;
+}
+function settlementReceiptHtml(kind,calc,sellerName,machineSerial,eventName,eventDateStr){
+  const machine=machineSerial?String(machineSerial):"não informada";
+  const head=`<div class="settlement-receipt-head"><div class="eyebrow">VERSATILLE EVENTOS · ACERTO</div><div><strong>Evento:</strong> ${escapeHtml(eventName||"—")}</div><div><strong>Data:</strong> ${escapeHtml(eventDateStr||"—")}</div><div><strong>Garçom:</strong> ${escapeHtml(sellerName||"—")}</div><div><strong>Máquina nº:</strong> ${escapeHtml(machine)}</div></div>`;
+  const annotations=`<div class="settlement-receipt-section"><div class="eyebrow">ANOTAÇÕES</div>${settlementRow("Venda total (bruta)",calc.grossCents)}${settlementRow("Estorno",calc.estornoCents)}${settlementRow("Crédito",calc.creditCents)}${settlementRow("Débito",calc.debitCents)}${settlementRow("PIX (sistema)",calc.pixCents)}${settlementRow("Voucher",calc.voucherCents)}</div>`;
+  const signGarcom=`<div class="settlement-sign"><span>Assinatura do garçom</span><div class="settlement-sign-line"></div></div>`;
+  const signLider=`<div class="settlement-sign"><span>Assinatura do líder</span><div class="settlement-sign-line"></div></div>`;
+  if(kind==="garcom"){
+    return `<div class="settlement-receipt">${head}${annotations}<div class="settlement-receipt-section"><div class="eyebrow">RESUMO</div>${settlementRow("Venda bruta",calc.grossCents)}${settlementRow("Estorno",calc.estornoCents)}${settlementRow("VENDA (líquida)",calc.netCents,true)}${settlementRow("Cartão/máquina",calc.cardCents)}${settlementRow(`Sua comissão (${calc.waiterPercent||8}%)`,calc.waiterCommissionCents)}${settlementRow(`Comissão do líder (${calc.leaderPercent||2}%)`,calc.leaderCommissionCents)}${settlementRow("Paga do líder",calc.feeCents)}${settlementRow("Adiantamento",calc.advanceCents)}${settlementRow("Consumo",calc.consumptionCents)}${calc.adjustmentCents?settlementRow("Ajuste (registro, sem efeito no repasse)",calc.adjustmentCents):""}${settlementRow("Parte da organização",calc.orgTransferCents)}${settlementRow("Parte do líder",calc.leaderTransferCents)}${settlementRow("TOTAL A ENTREGAR",calc.totalToDeliverCents,true)}</div><div class="settlement-receipt-section"><div class="eyebrow">PAGAMENTOS</div>${settlementRow("Organização · dinheiro",calc.orgPaidCashCents)}${settlementRow("Organização · PIX",calc.orgPaidPixCents)}${settlementRow("Organização · falta",calc.orgShortfallCents,true)}${settlementRow("Líder",calc.leaderPaidCents)}<div class="settlement-line"><span>Líder · situação</span><strong>${escapeHtml(calc.leaderStatus)}</strong></div></div>${signGarcom}</div>`;
+  }
+  if(kind==="organizacao"){
+    /* Por construção: nenhum campo de líder entra neste objeto. */
+    return `<div class="settlement-receipt">${head}${annotations}<div class="settlement-receipt-section"><div class="eyebrow">RESUMO</div>${settlementRow("Venda bruta",calc.grossCents)}${settlementRow("Estorno",calc.estornoCents)}${settlementRow("VENDA (líquida)",calc.netCents,true)}${settlementRow("Crédito",calc.creditCents)}${settlementRow("Débito",calc.debitCents)}${settlementRow("Cartão/máquina",calc.cardCents)}<div class="settlement-line"><span>Comissão do garçom (10%)</span><strong>${settlementCentsToMoney(calc.commissionTotalCents)}</strong></div><div class="muted" style="font-size:11px">Valor demonstrativo = 8% arredondado + 2% (não é 10% fixo da venda).</div>${settlementRow("Adiantamento",calc.advanceCents)}${settlementRow("Consumo",calc.consumptionCents)}${settlementRow("REPASSE ORGANIZAÇÃO",calc.orgTransferCents,true)}</div><div class="settlement-receipt-section"><div class="eyebrow">PAGAMENTO DO REPASSE</div>${settlementRow("Dinheiro",calc.orgPaidCashCents)}${settlementRow("PIX",calc.orgPaidPixCents)}${settlementRow("Falta",calc.orgShortfallCents,true)}</div>${signGarcom}</div>`;
+  }
+  if(kind==="lider"){
+    return `<div class="settlement-receipt">${head}<div class="settlement-receipt-section"><div class="eyebrow">RESUMO DO LÍDER</div>${settlementRow("VENDA (líquida do garçom)",calc.netCents)}${settlementRow("2% Líder",calc.leaderCommissionCents)}${settlementRow("Paga",calc.feeCents)}${settlementRow("REPASSE DO LÍDER",calc.leaderTransferCents,true)}<div class="settlement-line"><span>Recebido</span><strong>${settlementCentsToMoney(calc.leaderPaidCents)}</strong></div><div class="settlement-line"><span>Situação</span><strong>${escapeHtml(calc.leaderStatus)}</strong></div></div>${signLider}</div>`;
+  }
+  return "";
+}
+function settlementGeneralReportHtml(){
+  const st=SETTLEMENT_STATE;
+  const rows=st.sellers.map(s=>{
+    const c=settlementCompute(s.user_id);
+    return `<div class="settlement-line"><span><strong>${escapeHtml(s.name)}</strong><br><small class="muted">Venda ${settlementCentsToMoney(c.netCents)} · Cartão ${settlementCentsToMoney(c.cardCents)} · Comissão (10%) ${settlementCentsToMoney(c.commissionTotalCents)} · Adiant. ${settlementCentsToMoney(c.advanceCents)} · Consumo ${settlementCentsToMoney(c.consumptionCents)}</small></span><span style="text-align:right"><strong>${settlementCentsToMoney(c.orgTransferCents)}</strong><br><small class="muted">Repassado ${settlementCentsToMoney(c.orgPaidCents)} · Falta ${settlementCentsToMoney(c.orgShortfallCents)}</small></span></div>`;
+  }).join("")||`<div class="muted">Nenhum garçom vinculado.</div>`;
+  const totals=st.sellers.reduce((acc,s)=>{
+    const c=settlementCompute(s.user_id);
+    acc.net+=c.netCents; acc.card+=c.cardCents; acc.commission+=c.commissionTotalCents;
+    acc.advance+=c.advanceCents; acc.consumption+=c.consumptionCents;
+    acc.org+=c.orgTransferCents; acc.paid+=c.orgPaidCents; acc.shortfall+=c.orgShortfallCents;
+    return acc;
+  },{net:0,card:0,commission:0,advance:0,consumption:0,org:0,paid:0,shortfall:0});
+  return `<div class="settlement-receipt"><div class="settlement-receipt-head"><div class="eyebrow">VERSATILLE EVENTOS · RELATÓRIO GERAL</div><div><strong>Evento:</strong> ${escapeHtml(st.event?.name||"—")}</div><div><strong>Data:</strong> ${escapeHtml(st.event?formatDate(st.event.event_date):"—")}</div></div><div class="settlement-receipt-section"><div class="eyebrow">POR GARÇOM (SEM DADOS DO LÍDER)</div>${rows}</div><div class="settlement-receipt-section"><div class="eyebrow">TOTAL GERAL DO EVENTO</div>${settlementRow("Venda total",totals.net,true)}${settlementRow("Cartão/máquina",totals.card)}${settlementRow("Comissão do garçom (10%)",totals.commission)}${settlementRow("Adiantamento",totals.advance)}${settlementRow("Consumo",totals.consumption)}${settlementRow("Repasse à organização",totals.org,true)}${settlementRow("Repassado",totals.paid)}${settlementRow("Falta repassar",totals.shortfall,true)}</div></div>`;
+}
+async function settlementGeneratePng(node,title){
+  const lib=window.htmlToImage;
+  if(lib?.toPng){
+    try{
+      const dataUrl=await lib.toPng(node,{cacheBust:true,pixelRatio:2});
+      const a=document.createElement("a");
+      a.href=dataUrl;
+      a.download=`${String(title||"comprovante-acerto").replace(/[^\w\-]+/g,"-")}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+      return {ok:true,via:"png"};
+    }catch(e){ /* cai para o fallback honesto abaixo */ }
+  }
+  try{
+    const ok=window.VersatillePrinter?.printDocument?.(title,node?.outerHTML||"");
+    if(ok) return {ok:true,via:"printDocument",note:"PNG não gerou neste aparelho; aberto para imprimir/salvar pelo navegador."};
+  }catch(e){}
+  return {ok:false,via:"none",note:"Não foi possível gerar o PNG nem abrir a impressão neste aparelho. Tire um print da tela ou tente em outro aparelho."};
+}
+function settlementShowPendingBackend(){
+  const el=document.getElementById("settlementBackendBanner");
+  if(el){ el.classList.remove("hidden"); el.textContent=SETTLEMENT_PENDING_MSG; }
+  const note=document.getElementById("settlementStatus");
+  if(note) note.textContent=SETTLEMENT_PENDING_MSG;
+}
+async function settlementLoadTeamAndEntries(eventId){
+  const st=SETTLEMENT_STATE;
+  st.backendChecked=false; st.backendOk=false;
+  const [teamR,entriesR,paymentsR,closuresR,configR]=await Promise.all([
+    supabaseClient.from("settlement_team").select("event_id,user_id,machine_serial,is_leader,active").eq("event_id",eventId),
+    supabaseClient.from("settlement_entries").select("id,event_id,seller_id,entry_type,amount,reason,client_mutation_id,created_by,created_at").eq("event_id",eventId).order("created_at",{ascending:true}),
+    supabaseClient.from("settlement_payments").select("id,event_id,seller_id,beneficiary_type,amount,method,paid_at,paid_by,notes,client_mutation_id,created_at").eq("event_id",eventId).order("created_at",{ascending:true}),
+    supabaseClient.from("settlement_closures").select("id,event_id,seller_id,config_snapshot,inputs_snapshot,net_sales,card_total,voucher_total,waiter_commission,leader_commission,leader_bonus,org_transfer,leader_transfer,total_waiter,payments_snapshot,closed_by,closed_at").eq("event_id",eventId),
+    supabaseClient.from("settlement_configs").select("event_id,waiter_percent,leader_percent,leader_tiers").eq("event_id",eventId).maybeSingle()
+  ]);
+  const core=[teamR,entriesR,paymentsR,closuresR];
+  const missing=core.find(r=>r.error && settlementIsBackendMissingError(r.error));
+  const otherError=core.find(r=>r.error && !settlementIsBackendMissingError(r.error));
+  st.backendChecked=true;
+  if(missing){
+    st.backendOk=false;
+    st.teamBySeller={}; st.entriesBySeller={}; st.paymentsBySeller={}; st.closuresBySeller={}; st.leaderId=null; st.config=null;
+    settlementShowPendingBackend();
+    return {ok:false,missing:true};
+  }
+  if(otherError){
+    st.backendOk=false;
+    const el=document.getElementById("settlementStatus");
+    if(el) el.textContent=`Não foi possível carregar o Acerto: ${otherError.error.message}`;
+    return {ok:false,error:otherError.error};
+  }
+  st.backendOk=true;
+  st.config=(!configR.error&&configR.data)?configR.data:null;
+  st.teamBySeller={};
+  (teamR.data||[]).forEach(r=>{ st.teamBySeller[r.user_id]=r; });
+  st.leaderId=(teamR.data||[]).find(r=>r.is_leader&&r.active!==false)?.user_id||null;
+  st.entriesBySeller={};
+  (entriesR.data||[]).forEach(r=>{ (st.entriesBySeller[r.seller_id] ||= []).push(r); });
+  st.paymentsBySeller={};
+  (paymentsR.data||[]).forEach(r=>{ (st.paymentsBySeller[r.seller_id] ||= []).push(r); });
+  st.closuresBySeller={};
+  (closuresR.data||[]).forEach(r=>{ st.closuresBySeller[r.seller_id]=r; });
+  const banner=document.getElementById("settlementBackendBanner");
+  if(banner) banner.classList.add("hidden");
+  return {ok:true};
+}
+
+async function settlementLoadSystemTotals(eventId){
+  const st=SETTLEMENT_STATE;
+  const [salesR,sellersR]=await Promise.all([
+    supabaseClient.from("sales").select("id,seller_id,total,status,payments(method,amount)").eq("event_id",eventId).limit(5000),
+    supabaseClient.from("event_sellers").select("user_id,active,created_at,profiles(full_name)").eq("event_id",eventId).order("created_at",{ascending:true})
+  ]);
+  if(salesR.error) throw salesR.error;
+  if(sellersR.error) throw sellersR.error;
+  st.sellers=(sellersR.data||[]).filter(s=>s.active!==false).map(s=>({
+    user_id:s.user_id, name:s.profiles?.full_name||`Garçom ${String(s.user_id).slice(0,8)}`
+  }));
+  const bySeller={};
+  const ensure=id=>bySeller[id] ||= {grossCents:0,creditCents:0,debitCents:0,pixCents:0,cashCents:0,cardCents:0,salesCount:0};
+  (salesR.data||[]).filter(s=>s.status==="CONFIRMADA").forEach(s=>{
+    const b=ensure(s.seller_id||"sem-vendedor");
+    b.salesCount++;
+    b.grossCents+=Math.round(Number(s.total||0)*100);
+    (s.payments||[]).forEach(p=>{
+      const amt=Math.round(Number(p.amount||0)*100);
+      const m=String(p.method||"").toUpperCase();
+      if(m==="CREDITO") b.creditCents+=amt;
+      else if(m==="DEBITO") b.debitCents+=amt;
+      else if(m==="PIX") b.pixCents+=amt;
+      else if(m==="DINHEIRO") b.cashCents+=amt;
+    });
+  });
+  Object.values(bySeller).forEach(b=>{ b.cardCents=b.creditCents+b.debitCents+b.pixCents; });
+  st.systemBySeller=bySeller;
+  return st.sellers;
+}
+async function openSettlement(){
+  const content=document.querySelector(".content");
+  const oldHtml=content.innerHTML;
+  const st=SETTLEMENT_STATE;
+  st.eventId=null; st.event=null; st.sellers=[]; st.systemBySeller={};
+  st.teamBySeller={}; st.entriesBySeller={}; st.paymentsBySeller={}; st.closuresBySeller={}; st.config=null;
+  st.leaderId=null; st.backendOk=false; st.backendChecked=false;
+  st.annotateSellerId=null; st.annotateBatchId=null; st.annotateSending=false;
+  st.paySellerId=null; st.payBatchId=null; st.paySending=false; st.closeSellerId=null; st.closeSending=false; st.closed=false;
+  content.innerHTML=`
+    <div class="module-head">
+      <div>
+        <button id="backSettlement" class="ghost">← Voltar</button>
+        <div class="eyebrow">ADMINISTRAÇÃO · SOMENTE ADM</div>
+        <h1>Acerto</h1>
+        <p class="muted">Equipe, anotações manuais e repasse por garçom. Venda e cartão vêm do sistema (sales/payments) — não são digitados aqui.</p>
+      </div>
+    </div>
+    <div id="settlementBackendBanner" class="card error hidden" role="status" aria-live="polite"></div>
+    <div class="card">
+      <label>Selecionar evento
+        <select id="settlementEventSelect" class="select"><option value="">Carregando eventos...</option></select>
+      </label>
+      <p id="settlementStatus" class="muted" style="margin-bottom:0"></p>
+      <p id="settlementError" class="error"></p>
+      <p id="settlementSuccess" class="success" role="status" aria-live="polite"></p>
+    </div>
+    <div id="settlementBody"><div class="card muted">Selecione um evento para começar.</div></div>
+  `;
+  document.getElementById("backSettlement").onclick=()=>{
+    content.innerHTML=oldHtml;
+    rebindDashboardButtons();
+  };
+  document.getElementById("settlementEventSelect").onchange=settlementOnEventChange;
+  await settlementLoadEvents();
+}
+async function settlementLoadEvents(){
+  const select=document.getElementById("settlementEventSelect");
+  const statusEl=document.getElementById("settlementStatus");
+  const {data,error}=await supabaseClient.from("events").select("id,name,event_date,status").order("event_date",{ascending:false}).order("created_at",{ascending:false});
+  if(error){
+    select.innerHTML=`<option value="">Erro ao carregar eventos</option>`;
+    if(statusEl) statusEl.textContent=`Não foi possível carregar os eventos: ${error.message}`;
+    return;
+  }
+  if(!data?.length){
+    select.innerHTML=`<option value="">Nenhum evento cadastrado</option>`;
+    return;
+  }
+  select.innerHTML=`<option value="">Selecione um evento</option>`+data.map(e=>`<option value="${e.id}">${escapeHtml(e.name)} • ${formatDate(e.event_date)} • ${escapeHtml(e.status)}</option>`).join("");
+}
+async function settlementOnEventChange(){
+  const eventId=document.getElementById("settlementEventSelect")?.value||"";
+  const body=document.getElementById("settlementBody");
+  const errEl=document.getElementById("settlementError");
+  const okEl=document.getElementById("settlementSuccess");
+  const statusEl=document.getElementById("settlementStatus");
+  if(errEl) errEl.textContent=""; if(okEl) okEl.textContent="";
+  const st=SETTLEMENT_STATE;
+  st.eventId=eventId||null; st.annotateBatchId=null; st.payBatchId=null;
+  if(!eventId){ body.innerHTML=`<div class="card muted">Selecione um evento para começar.</div>`; if(statusEl) statusEl.textContent=""; return; }
+  body.innerHTML=`<div class="card muted">Carregando equipe e vendas do sistema...</div>`;
+  try{
+    const [evR]=await Promise.all([
+      supabaseClient.from("events").select("id,name,event_date,location,status,closed_at").eq("id",eventId).single()
+    ]);
+    if(evR.error) throw evR.error;
+    st.event=evR.data;
+    st.closed=evR.data.status!=="ABERTO";
+    await settlementLoadSystemTotals(eventId);
+    await settlementLoadTeamAndEntries(eventId);
+    st.loadedAt=new Date().toISOString();
+    settlementRenderBody();
+    if(statusEl) statusEl.textContent=st.closed?`Evento ${st.event.status} — somente leitura: lançamentos e pagamentos do acerto congelados.`:`Evento aberto.`;
+  }catch(e){
+    body.innerHTML=`<div class="card error">Não foi possível carregar o Acerto: ${escapeHtml(e.message||String(e))}</div>`;
+  }
+}
+function settlementSellerOptions(selectedId,placeholder){
+  const st=SETTLEMENT_STATE;
+  return `<option value="">${escapeHtml(placeholder||"Selecione o garçom")}</option>`+st.sellers.map(s=>`<option value="${escapeHtml(s.user_id)}" ${selectedId===s.user_id?"selected":""}>${escapeHtml(s.name)}${st.leaderId===s.user_id?" · líder":""}</option>`).join("");
+}
+function settlementRenderBody(){
+  const body=document.getElementById("settlementBody");
+  if(!body) return;
+  const st=SETTLEMENT_STATE;
+  const dis=st.closed||!st.backendOk;
+  const teamRows=st.sellers.map(s=>{
+    const t=st.teamBySeller[s.user_id]||{};
+    const isLeader=st.leaderId===s.user_id;
+    return `<article class="product-card card">
+      <div>
+        <div class="event-title">🍹 ${escapeHtml(s.name)}${isLeader?' <span class="status aberto">LÍDER</span>':""}</div>
+        <div class="muted">Série da máquina e líder: só o ADM edita.</div>
+        <label style="margin-top:8px">Série da máquina
+          <input id="settlementSerial-${escapeHtml(s.user_id)}" type="text" maxlength="60" placeholder="não informada" value="${escapeHtml(t.machine_serial||"")}" ${dis?"disabled":""}>
+        </label>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:8px">
+          <input id="settlementLeader-${escapeHtml(s.user_id)}" type="checkbox" ${isLeader?"checked":""} ${dis?"disabled":""}> Líder deste evento (recebe 2% + paga)
+        </label>
+      </div>
+      <div class="product-right">
+        <button class="primary compact" data-settlement-save-team="${escapeHtml(s.user_id)}" ${dis?"disabled":""}>💾 Salvar</button>
+      </div>
+    </article>`;
+  }).join("")||`<div class="card empty">Nenhum garçom ativo vinculado a este evento.</div>`;
+  const kindFields=SETTLEMENT_KINDS.map(([kind,label])=>`
+    <label>${escapeHtml(label)} <span class="muted">(ex.: 2450+3678)</span>
+      <input id="settlementNote-${kind}" type="text" inputmode="text" autocomplete="off" placeholder="0,00" ${dis?"disabled":""}>
+    </label>
+    <div id="settlementPreview-${kind}" class="muted" style="margin:-4px 0 8px"></div>`).join("");
+  body.innerHTML=`
+    <div class="card">
+      <div class="eyebrow">1 · EQUIPE DO EVENTO</div>
+      <h2>Equipe</h2>
+      <p class="muted">Garçons do evento (event_sellers). Série da máquina e líder por evento — editáveis só pelo ADM. Máquina vazia = “não informada” no comprovante (estado válido).</p>
+      <div class="list">${teamRows}</div>
+      <p id="settlementTeamError" class="error"></p>
+      <p id="settlementTeamSuccess" class="success" role="status" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <div class="eyebrow">2 · ANOTAR (MANUAL)</div>
+      <h2>Anotar</h2>
+      <p class="muted">Só o que o sistema não enxerga. Venda/cartão NÃO são digitados — vêm de sales/payments. Aceita soma tipo <strong>2450+3678</strong>; valor inválido é rejeitado antes de enviar. <strong>Ajuste</strong> é só registro/correção compensatória com motivo (entra no histórico, <strong>não muda o repasse</strong> — correção de valor vai no tipo certo ou como novo pagamento, antes de fechar).</p>
+      <label>Garçom do evento
+        <select id="settlementAnnotateSeller" class="select" ${dis?"disabled":""}>${settlementSellerOptions(st.annotateSellerId,"Selecione o garçom")}</select>
+      </label>
+      <div id="settlementAnnotateFields" class="hidden">
+        ${kindFields}
+        <label>Observação (opcional)
+          <input id="settlementAnnotateNote" type="text" maxlength="200" placeholder="Motivo/origem da anotação" ${dis?"disabled":""}>
+        </label>
+        <div class="form-actions">
+          <button id="settlementAnnotateSend" class="primary" type="button" ${dis?"disabled":""}>📝 Enviar anotação</button>
+        </div>
+        <p id="settlementAnnotateError" class="error"></p>
+        <p id="settlementAnnotateSuccess" class="success" role="status" aria-live="polite"></p>
+        <div id="settlementAnnotateHistory"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="eyebrow">3 · ACERTO POR GARÇOM</div>
+      <h2>Acerto</h2>
+      <p class="muted">Um garçom por vez: sistema + manuais, correção compensatória com motivo, pagamento do repasse (dinheiro/PIX) por beneficiário. Falta com sinal — nunca cortada em zero.</p>
+      <label>Garçom
+        <select id="settlementPaySeller" class="select" ${dis?"disabled":""}>${settlementSellerOptions(st.paySellerId,"Selecione o garçom")}</select>
+      </label>
+      <div id="settlementPayArea"></div>
+    </div>
+    <div class="card">
+      <div class="eyebrow">4 · RELATÓRIO GERAL (SEM LÍDER)</div>
+      <h2>Relatório geral</h2>
+      <p class="muted">Por garçom + total geral. Não contém 2%, paga nem repasse do líder.</p>
+      <div id="settlementGeneralArea">${settlementGeneralReportHtml()}</div>
+      <div class="form-actions">
+        <button id="settlementGeneralPng" class="ghost" type="button">🖼️ Gerar PNG do relatório</button>
+        <button id="settlementGeneralPrint" class="ghost" type="button">🖨️ Imprimir relatório</button>
+      </div>
+      <p id="settlementGeneralStatus" class="success" role="status" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <div class="eyebrow">5 · FECHAR ACERTO DO GARÇOM</div>
+      <h2>Fechar acerto</h2>
+      <p class="muted">Congela o snapshot do acerto deste garçom (<strong>close_settlement</strong>): depois disso não entram lançamentos nem pagamentos para ele. O fechamento do <strong>evento</strong> continua na tela de Eventos (<strong>close_event</strong>) — este botão não fecha o evento.</p>
+      <label>Garçom
+        <select id="settlementCloseSeller" class="select" ${dis?"disabled":""}>${settlementSellerOptions(st.closeSellerId,"Selecione o garçom")}</select>
+      </label>
+      <div id="settlementCloseArea"></div>
+      <div class="form-actions">
+        <button id="settlementCloseSellerBtn" class="danger-btn" type="button" ${dis?"disabled":""}>🔒 Fechar acerto deste garçom</button>
+      </div>
+      <p id="settlementCloseError" class="error"></p>
+      <p id="settlementCloseSuccess" class="success" role="status" aria-live="polite"></p>
+    </div>
+  `;
+  body.querySelectorAll("[data-settlement-save-team]").forEach(b=>{
+    b.onclick=()=>settlementSaveTeam(b.dataset.settlementSaveTeam);
+  });
+  const annotateSelect=document.getElementById("settlementAnnotateSeller");
+  if(annotateSelect){
+    annotateSelect.onchange=()=>{
+      st.annotateSellerId=annotateSelect.value||null;
+      st.annotateBatchId=null;
+      settlementRenderAnnotateHistory();
+      document.getElementById("settlementAnnotateFields")?.classList.toggle("hidden",!st.annotateSellerId);
+    };
+    if(st.annotateSellerId) document.getElementById("settlementAnnotateFields")?.classList.remove("hidden");
+  }
+  SETTLEMENT_KINDS.forEach(([kind])=>{
+    const input=document.getElementById(`settlementNote-${kind}`);
+    if(input) input.addEventListener("input",()=>settlementUpdateAnnotatePreview(kind));
+  });
+  document.getElementById("settlementAnnotateSend")?.addEventListener("click",settlementSendAnnotation);
+  const paySelect=document.getElementById("settlementPaySeller");
+  if(paySelect){
+    paySelect.onchange=()=>{
+      st.paySellerId=paySelect.value||null;
+      st.payBatchId=null;
+      settlementRenderPayArea();
+    };
+  }
+  document.getElementById("settlementGeneralPng")?.addEventListener("click",async()=>{
+    const node=document.querySelector("#settlementGeneralArea .settlement-receipt");
+    const statusEl=document.getElementById("settlementGeneralStatus");
+    if(!node){ if(statusEl) statusEl.textContent="Selecione um evento primeiro."; return; }
+    const r=await settlementGeneratePng(node,`relatorio-geral-${st.event?.name||"evento"}`);
+    if(statusEl) statusEl.textContent=r.ok?`Relatório ${r.via==="png"?"gerado em PNG":"aberto para impressão"}.${r.note?" "+r.note:""}`:(r.note||"Não foi possível gerar.");
+  });
+  document.getElementById("settlementGeneralPrint")?.addEventListener("click",()=>{
+    const node=document.querySelector("#settlementGeneralArea .settlement-receipt");
+    const statusEl=document.getElementById("settlementGeneralStatus");
+    const ok=window.VersatillePrinter?.printDocument?.("Relatório geral do acerto",node?.outerHTML||"");
+    if(statusEl) statusEl.textContent=ok?"Relatório aberto para impressão.":"Não foi possível abrir a impressão neste aparelho.";
+  });
+  const closeSelect=document.getElementById("settlementCloseSeller");
+  if(closeSelect){
+    closeSelect.onchange=()=>{
+      st.closeSellerId=closeSelect.value||null;
+      settlementRenderCloseArea();
+    };
+  }
+  document.getElementById("settlementCloseSellerBtn")?.addEventListener("click",settlementCloseSellerAcerto);
+  settlementRenderAnnotateHistory();
+  settlementRenderPayArea();
+  settlementRenderCloseArea();
+}
+function settlementUpdateAnnotatePreview(kind){
+  const input=document.getElementById(`settlementNote-${kind}`);
+  const preview=document.getElementById(`settlementPreview-${kind}`);
+  if(!input||!preview) return;
+  const raw=input.value.trim();
+  if(!raw){ preview.textContent=""; preview.className="muted"; return; }
+  const cents=settlementParseExpression(raw);
+  if(cents===null){
+    preview.textContent="Valor inválido — confira a expressão (ex.: 2450+3678).";
+    preview.className="error";
+    return;
+  }
+  if(kind!=="AJUSTE" && cents<0){
+    preview.textContent="Valor inválido — só Ajuste pode ser negativo.";
+    preview.className="error";
+    return;
+  }
+  preview.textContent=`Total: ${settlementCentsToMoney(cents)}`;
+  preview.className="muted";
+}
+function settlementRenderAnnotateHistory(){
+  const area=document.getElementById("settlementAnnotateHistory");
+  if(!area) return;
+  const st=SETTLEMENT_STATE;
+  const sellerId=st.annotateSellerId;
+  if(!sellerId){ area.innerHTML=""; return; }
+  const entries=st.entriesBySeller?.[sellerId]||[];
+  const totals={ESTORNO:0,VOUCHER:0,ADIANTAMENTO:0,CONSUMO:0,AJUSTE:0};
+  entries.forEach(e=>{ const k=String(e.entry_type||e.kind||"").toUpperCase(); if(k in totals) totals[k]+=settlementMoneyToCents(e.amount); });
+  const rows=entries.slice().reverse().map(e=>{ const k=String(e.entry_type||e.kind||"").toUpperCase(); const label=SETTLEMENT_KINDS.find(x=>x[0]===k)?.[1]||k; const reason=e.reason||e.note||""; return `<div class="settlement-line"><span>${escapeHtml(label)} · ${e.created_at?new Date(e.created_at).toLocaleString("pt-BR"):""}${reason?`<br><small class="muted">${escapeHtml(reason)}</small>`:""}${k==="AJUSTE"?`<br><small class="muted">registro — sem efeito no repasse</small>`:""}</span><strong>${settlementCentsToMoney(settlementMoneyToCents(e.amount))}</strong></div>`; }).join("");
+  area.innerHTML=`<div class="eyebrow" style="margin-top:12px">LANÇAMENTOS MANUAIS DESTE GARÇOM</div>${SETTLEMENT_KINDS.map(([k,label])=>settlementRow(label,totals[k])).join("")}${rows||`<div class="muted">Nenhum lançamento manual ainda.</div>`}`;
+}
+async function settlementSaveTeam(sellerId){
+  const st=SETTLEMENT_STATE;
+  const errEl=document.getElementById("settlementTeamError");
+  const okEl=document.getElementById("settlementTeamSuccess");
+  if(errEl) errEl.textContent=""; if(okEl) okEl.textContent="";
+  if(st.closed){ if(errEl) errEl.textContent="Evento fechado — equipe congelada."; return; }
+  if(!st.backendOk){ settlementShowPendingBackend(); return; }
+  const serialEl=document.getElementById(`settlementSerial-${sellerId}`);
+  const leaderEl=document.getElementById(`settlementLeader-${sellerId}`);
+  const serial=(serialEl?.value||"").trim()||null;
+  const isLeader=!!leaderEl?.checked;
+  if(isLeader && st.leaderId && st.leaderId!==sellerId){
+    if(errEl) errEl.textContent="Já existe um líder neste evento. Desmarque o líder atual antes de marcar outro.";
+    return;
+  }
+  if(st.closuresBySeller?.[sellerId]){
+    if(errEl) errEl.textContent="Acerto deste garçom já fechado — equipe congelada para ele.";
+    return;
+  }
+  const row={event_id:st.eventId,user_id:sellerId,machine_serial:serial,is_leader:isLeader,active:true};
+  const {error}=await supabaseClient.from("settlement_team").upsert(row,{onConflict:"event_id,user_id"});
+  if(error){
+    if(settlementIsBackendMissingError(error)){ st.backendOk=false; settlementShowPendingBackend(); settlementRenderBody(); return; }
+    if(/one_leader|duplicate key/i.test(String(error.message||""))){ if(errEl) errEl.textContent="Já existe um líder ativo neste evento. Desmarque o líder atual antes de marcar outro."; return; }
+    if(errEl) errEl.textContent=error.message;
+    return;
+  }
+  await settlementLoadTeamAndEntries(st.eventId);
+  settlementRenderBody();
+  const ok2=document.getElementById("settlementTeamSuccess");
+  if(ok2) ok2.textContent="Equipe salva.";
+}
+async function settlementSendAnnotation(){
+  const st=SETTLEMENT_STATE;
+  const errEl=document.getElementById("settlementAnnotateError");
+  const okEl=document.getElementById("settlementAnnotateSuccess");
+  if(errEl) errEl.textContent=""; if(okEl) okEl.textContent="";
+  if(st.closed){ if(errEl) errEl.textContent="Evento fechado — anotações congeladas."; return; }
+  if(!st.backendOk){ settlementShowPendingBackend(); return; }
+  if(st.annotateSending) return;
+  const sellerId=st.annotateSellerId;
+  if(!sellerId){ if(errEl) errEl.textContent="Selecione o garçom do evento."; return; }
+  const note=(document.getElementById("settlementAnnotateNote")?.value||"").trim().slice(0,200);
+  const lines=[];
+  for(const [kind] of SETTLEMENT_KINDS){
+    const raw=(document.getElementById(`settlementNote-${kind}`)?.value||"").trim();
+    if(!raw) continue;
+    const cents=settlementParseExpression(raw);
+    if(cents===null){ if(errEl) errEl.textContent=`Valor inválido em ${kind} — confira a expressão (ex.: 2450+3678). Nada foi enviado.`; return; }
+    if(kind!=="AJUSTE" && cents<0){ if(errEl) errEl.textContent=`Valor inválido em ${kind} — só Ajuste pode ser negativo. Nada foi enviado.`; return; }
+    if(cents===0){
+      if(kind==="AJUSTE"){ if(errEl) errEl.textContent="Ajuste precisa ser diferente de zero. Nada foi enviado."; return; }
+      continue;
+    }
+    lines.push({kind,cents});
+  }
+  if(!lines.length){ if(errEl) errEl.textContent="Preencha ao menos um campo manual para enviar."; return; }
+  if(st.closuresBySeller?.[sellerId]){ if(errEl) errEl.textContent="Acerto deste garçom já fechado — lançamentos congelados."; return; }
+  if(lines.some(l=>l.kind==="AJUSTE") && !note){ if(errEl) errEl.textContent="Ajuste compensatório exige motivo. Nada foi enviado."; return; }
+  if(!st.annotateBatchId) st.annotateBatchId=settlementNewUuid();
+  const batchId=st.annotateBatchId;
+  const btn=document.getElementById("settlementAnnotateSend");
+  st.annotateSending=true;
+  if(btn){ btn.disabled=true; btn.textContent="Enviando..."; }
+  try{
+    for(const l of lines){
+      const {error}=await supabaseClient.rpc("create_settlement_entry",{
+        p_event_id:st.eventId, p_seller_id:sellerId, p_entry_type:l.kind,
+        p_amount:l.cents/100, p_reason:note||null, p_client_mutation_id:batchId
+      });
+      if(error) throw error;
+    }
+    st.annotateBatchId=null;
+    SETTLEMENT_KINDS.forEach(([kind])=>{
+      const i=document.getElementById(`settlementNote-${kind}`); if(i) i.value="";
+      settlementUpdateAnnotatePreview(kind);
+    });
+    const noteEl=document.getElementById("settlementAnnotateNote"); if(noteEl) noteEl.value="";
+    await settlementLoadTeamAndEntries(st.eventId);
+    settlementRenderAnnotateHistory();
+    settlementRenderPayArea();
+    settlementRenderCloseArea();
+    const gen=document.getElementById("settlementGeneralArea");
+    if(gen) gen.innerHTML=settlementGeneralReportHtml();
+    if(okEl) okEl.textContent="Anotação enviada com sucesso.";
+  }catch(error){
+    if(settlementIsBackendMissingError(error)){ st.backendOk=false; settlementShowPendingBackend(); settlementRenderBody(); return; }
+    if(errEl) errEl.textContent=`Não foi possível enviar: ${error.message} Toque em Enviar de novo para tentar com segurança — o mesmo envio (client_mutation_id) é reutilizado e não duplica.`;
+  }finally{
+    st.annotateSending=false;
+    const b2=document.getElementById("settlementAnnotateSend");
+    if(b2){ b2.disabled=false; b2.textContent="📝 Enviar anotação"; }
+  }
+}
+async function settlementReceiptForKind(kind,calc,sellerName,machineSerial){
+  const st=SETTLEMENT_STATE;
+  const eventName=st.event?.name||"";
+  const eventDateStr=st.event?formatDate(st.event.event_date):"";
+  const sellerId=calc.sellerId;
+  if(kind==="garcom"&&calc.closed){
+    try{
+      const {data,error}=await supabaseClient.rpc("get_settlement_waiter_receipt",{p_event_id:st.eventId,p_seller_id:sellerId});
+      const r=Array.isArray(data)?data[0]:data;
+      if(!error&&r){
+        const snap={
+          grossCents:calc.grossCents, estornoCents:calc.estornoCents,
+          creditCents:calc.creditCents, debitCents:calc.debitCents, pixCents:calc.pixCents,
+          voucherCents:settlementMoneyToCents(r.voucher_total??calc.closure?.voucher_total),
+          netCents:settlementMoneyToCents(r.net_sales),
+          cardCents:settlementMoneyToCents(r.card_total),
+          waiterCommissionCents:settlementMoneyToCents(r.waiter_commission),
+          leaderCommissionCents:settlementMoneyToCents(r.leader_commission),
+          feeCents:settlementMoneyToCents(r.leader_bonus),
+          waiterPercent:calc.waiterPercent, leaderPercent:calc.leaderPercent,
+          advanceCents:calc.advanceCents, consumptionCents:calc.consumptionCents, adjustmentCents:calc.adjustmentCents,
+          commissionTotalCents:settlementMoneyToCents(r.waiter_commission)+settlementMoneyToCents(r.leader_commission),
+          orgTransferCents:settlementMoneyToCents(r.org_transfer),
+          leaderTransferCents:settlementMoneyToCents(r.leader_transfer),
+          totalToDeliverCents:settlementMoneyToCents(r.total_waiter),
+          orgPaidCashCents:calc.orgPaidCashCents, orgPaidPixCents:calc.orgPaidPixCents,
+          orgPaidCents:settlementMoneyToCents(r.org_paid),
+          orgShortfallCents:settlementMoneyToCents(r.org_shortfall),
+          leaderPaidCents:settlementMoneyToCents(r.leader_paid),
+          leaderShortfallCents:settlementMoneyToCents(r.leader_shortfall),
+          leaderStatus:settlementMoneyToCents(r.leader_shortfall)===0?"PAGO":"PENDENTE"
+        };
+        return settlementReceiptHtml("garcom",snap,r.seller_name||sellerName,r.machine_serial||machineSerial,eventName,eventDateStr);
+      }
+    }catch(e){}
+  }
+  if(kind==="organizacao"&&calc.closed){
+    try{
+      const {data,error}=await supabaseClient.rpc("get_settlement_organization_report",{p_event_id:st.eventId});
+      const rows=Array.isArray(data)?data:[];
+      const r=rows.find(x=>String(x.seller_id)===String(sellerId));
+      if(!error&&r){
+        const snap={
+          grossCents:calc.grossCents, estornoCents:calc.estornoCents,
+          creditCents:settlementMoneyToCents(r.credit_amount), debitCents:settlementMoneyToCents(r.debit_amount),
+          pixCents:settlementMoneyToCents(r.pix_amount), voucherCents:settlementMoneyToCents(r.voucher_amount),
+          netCents:settlementMoneyToCents(r.net_sales), cardCents:settlementMoneyToCents(r.card_total),
+          commissionTotalCents:settlementMoneyToCents(r.commission_label_10pct),
+          advanceCents:settlementMoneyToCents(r.advance_amount), consumptionCents:settlementMoneyToCents(r.consumption_amount),
+          adjustmentCents:0,
+          orgTransferCents:settlementMoneyToCents(r.org_transfer),
+          orgPaidCashCents:calc.orgPaidCashCents, orgPaidPixCents:calc.orgPaidPixCents,
+          orgPaidCents:settlementMoneyToCents(r.org_paid), orgShortfallCents:settlementMoneyToCents(r.org_shortfall)
+        };
+        return settlementReceiptHtml("organizacao",snap,r.seller_name||sellerName,machineSerial,eventName,eventDateStr);
+      }
+    }catch(e){}
+  }
+  if(kind==="lider"&&calc.closed&&calc.closure){
+    const snap={...calc,
+      leaderCommissionCents:settlementMoneyToCents(calc.closure.leader_commission),
+      feeCents:settlementMoneyToCents(calc.closure.leader_bonus),
+      leaderTransferCents:settlementMoneyToCents(calc.closure.leader_transfer),
+      leaderPaidCents:settlementMoneyToCents(calc.closure.payments_snapshot?.lider?.paid),
+      leaderShortfallCents:settlementMoneyToCents(calc.closure.payments_snapshot?.lider?.shortfall)};
+    snap.leaderStatus=snap.leaderShortfallCents===0?"PAGO":"PENDENTE";
+    return settlementReceiptHtml("lider",snap,sellerName,machineSerial,eventName,eventDateStr);
+  }
+  return settlementReceiptHtml(kind,calc,sellerName,machineSerial,eventName,eventDateStr);
+}
+function settlementRenderPayArea(){
+  const area=document.getElementById("settlementPayArea");
+  if(!area) return;
+  const st=SETTLEMENT_STATE;
+  const sellerId=st.paySellerId;
+  if(!sellerId){ area.innerHTML=`<div class="muted">Selecione um garçom para ver o acerto dele.</div>`; return; }
+  const seller=st.sellers.find(s=>s.user_id===sellerId);
+  const calc=settlementCompute(sellerId);
+  const machine=st.teamBySeller[sellerId]?.machine_serial||"";
+  const leaderName=st.leaderId?(st.sellers.find(s=>s.user_id===st.leaderId)?.name||""):"";
+  const sellerClosed=!!st.closuresBySeller?.[sellerId];
+  const dis=st.closed||!st.backendOk||sellerClosed;
+  const payments=(st.paymentsBySeller?.[sellerId]||[]).slice().reverse().map(p=>{
+    const when=p.paid_at||p.created_at;
+    return `<div class="settlement-line"><span>${p.beneficiary_type==="LIDER"?"Líder":"Organização"} · ${escapeHtml(p.method)}<br><small class="muted">${when?new Date(when).toLocaleString("pt-BR"):""}${p.notes?` · ${escapeHtml(p.notes)}`:""}</small></span><strong>${settlementCentsToMoney(settlementMoneyToCents(p.amount))}</strong></div>`;
+  }).join("");
+  area.innerHTML=`
+    ${sellerClosed?`<div class="card" style="margin-bottom:12px"><strong>Acerto fechado</strong> <span class="muted">— snapshot congelado${calc.closure?.closed_at?` em ${new Date(calc.closure.closed_at).toLocaleString("pt-BR")}`:""}. Lançamentos e pagamentos deste garçom estão travados; os comprovantes abaixo vêm do snapshot.</span></div>`:""}
+    <div class="settlement-detail">
+      <div class="eyebrow">SISTEMA (SALES/PAYMENTS)</div>
+      ${settlementRow("Venda bruta do sistema",calc.grossCents)}
+      ${settlementRow("Crédito",calc.creditCents)}
+      ${settlementRow("Débito",calc.debitCents)}
+      ${settlementRow("PIX do sistema",calc.pixCents)}
+      <div class="eyebrow" style="margin-top:10px">MANUAL</div>
+      ${settlementRow("Estorno",calc.estornoCents)}
+      ${settlementRow("Voucher",calc.voucherCents)}
+      ${settlementRow("Adiantamento",calc.advanceCents)}
+      ${settlementRow("Consumo",calc.consumptionCents)}
+      ${settlementRow("Ajuste (registro, sem efeito no repasse)",calc.adjustmentCents)}
+      <div class="eyebrow" style="margin-top:10px">CÁLCULO</div>
+      ${settlementRow("VENDA (líquida)",calc.netCents,true)}
+      ${settlementRow("Cartão/máquina",calc.cardCents)}
+      ${settlementRow(`Comissão garçom ${calc.waiterPercent}% (real inteiro)`,calc.waiterCommissionCents)}
+      ${settlementRow(`Comissão líder ${calc.leaderPercent}%`,calc.leaderCommissionCents)}
+      ${settlementRow("Paga do líder",calc.feeCents)}
+      ${settlementRow("Repasse organização",calc.orgTransferCents,true)}
+      ${settlementRow("Repasse líder",calc.leaderTransferCents,true)}
+      ${settlementRow("TOTAL A ENTREGAR",calc.totalToDeliverCents,true)}
+      ${settlementRow("Organização já paga (dinheiro+PIX)",calc.orgPaidCents)}
+      ${settlementRow("Organização · falta (com sinal)",calc.orgShortfallCents,true)}
+      ${settlementRow("Líder já recebido",calc.leaderPaidCents)}
+      <div class="settlement-line"><span>Líder · situação</span><strong>${escapeHtml(calc.leaderStatus)}${leaderName?` (${escapeHtml(leaderName)})`:""}</strong></div>
+      <div class="muted" style="margin-top:6px">Máquina nº: ${escapeHtml(machine||"não informada")} · Comissão “10%” da organização = 8% arredondado + 2% = ${settlementCentsToMoney(calc.commissionTotalCents)} (nunca 10% fixo).</div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <div class="eyebrow">PAGAMENTO DO REPASSE</div>
+      <p class="muted">Um pagamento por vez, por beneficiário (PIX/dinheiro). Correção = novo pagamento compensatório com motivo (não edita o anterior).</p>
+      <div class="grid">
+        <label>Beneficiário
+          <select id="settlementPayBeneficiary" class="select" ${dis?"disabled":""}>
+            <option value="ORGANIZACAO">Organização</option>
+            <option value="LIDER">Líder</option>
+          </select>
+        </label>
+        <label>Forma
+          <select id="settlementPayMethod" class="select" ${dis?"disabled":""}>
+            <option value="DINHEIRO">Dinheiro</option>
+            <option value="PIX">PIX</option>
+          </select>
+        </label>
+      </div>
+      <label>Valor (ex.: 830+640,19)
+        <input id="settlementPayAmount" type="text" inputmode="text" autocomplete="off" placeholder="0,00" ${dis?"disabled":""}>
+      </label>
+      <div id="settlementPayPreview" class="muted" style="margin:-4px 0 8px"></div>
+      <label>Motivo (obrigatório só para correção compensatória)
+        <input id="settlementPayNote" type="text" maxlength="200" placeholder="Ex.: correção — PIX lançado a mais" ${dis?"disabled":""}>
+      </label>
+      <div class="form-actions">
+        <button id="settlementPaySend" class="primary compact" type="button" ${dis?"disabled":""}>💵 Registrar pagamento</button>
+      </div>
+      <p id="settlementPayError" class="error"></p>
+      <p id="settlementPaySuccess" class="success" role="status" aria-live="polite"></p>
+      <div class="eyebrow" style="margin-top:10px">PAGAMENTOS DESTE GARÇOM</div>
+      ${payments||`<div class="muted">Nenhum pagamento registrado.</div>`}
+    </div>
+    <div class="card" style="margin-top:12px">
+      <div class="eyebrow">COMPROVANTES (IMAGEM)</div>
+      <p class="muted">Gerados do cálculo acima. O da organização não contém nenhum campo do líder — por construção, não só visualmente.</p>
+      <div class="form-actions" style="flex-wrap:wrap">
+        <button class="ghost small-btn" type="button" data-settlement-receipt="garcom">🖼️ Garçom (PNG)</button>
+        <button class="ghost small-btn" type="button" data-settlement-receipt="organizacao">🖼️ Organização (PNG)</button>
+        <button class="ghost small-btn" type="button" data-settlement-receipt="lider">🖼️ Líder (PNG)</button>
+        <button class="ghost small-btn" type="button" data-settlement-receipt-print="garcom">🖨️ Garçom</button>
+        <button class="ghost small-btn" type="button" data-settlement-receipt-print="organizacao">🖨️ Organização</button>
+        <button class="ghost small-btn" type="button" data-settlement-receipt-print="lider">🖨️ Líder</button>
+      </div>
+      <p id="settlementReceiptStatus" class="success" role="status" aria-live="polite"></p>
+      <div id="settlementReceiptPreview" style="margin-top:10px"></div>
+    </div>
+  `;
+  const amtInput=document.getElementById("settlementPayAmount");
+  if(amtInput) amtInput.addEventListener("input",()=>{
+    const preview=document.getElementById("settlementPayPreview");
+    if(!preview) return;
+    const raw=amtInput.value.trim();
+    if(!raw){ preview.textContent=""; return; }
+    const cents=settlementParseExpression(raw);
+    preview.textContent=cents===null?"Valor inválido — confira a expressão.":`Total: ${settlementCentsToMoney(cents)}`;
+    preview.className=cents===null?"error":"muted";
+  });
+  document.getElementById("settlementPaySend")?.addEventListener("click",settlementSendPayment);
+  area.querySelectorAll("[data-settlement-receipt]").forEach(b=>{
+    b.onclick=async()=>{
+      const kind=b.dataset.settlementReceipt;
+      const preview=document.getElementById("settlementReceiptPreview");
+      const statusEl=document.getElementById("settlementReceiptStatus");
+      const html=await settlementReceiptForKind(kind,calc,seller?.name||"Garçom",machine);
+      if(preview) preview.innerHTML=html;
+      const node=preview?.firstElementChild;
+      if(!node) return;
+      const r=await settlementGeneratePng(node,`acerto-${kind}-${seller?.name||"garcom"}`);
+      if(statusEl) statusEl.textContent=r.ok?`Comprovante ${kind} ${r.via==="png"?"gerado em PNG":"aberto para impressão"}.${r.note?" "+r.note:""}`:(r.note||"Não foi possível gerar o comprovante.");
+    };
+  });
+  area.querySelectorAll("[data-settlement-receipt-print]").forEach(b=>{
+    b.onclick=async()=>{
+      const kind=b.dataset.settlementReceiptPrint;
+      const statusEl=document.getElementById("settlementReceiptStatus");
+      const html=await settlementReceiptForKind(kind,calc,seller?.name||"Garçom",machine);
+      const ok=window.VersatillePrinter?.printDocument?.(`Acerto ${kind}`,html);
+      if(statusEl) statusEl.textContent=ok?"Comprovante aberto para impressão.":"Não foi possível abrir a impressão neste aparelho.";
+    };
+  });
+}
+async function settlementSendPayment(){
+  const st=SETTLEMENT_STATE;
+  const errEl=document.getElementById("settlementPayError");
+  const okEl=document.getElementById("settlementPaySuccess");
+  if(errEl) errEl.textContent=""; if(okEl) okEl.textContent="";
+  if(st.closed){ if(errEl) errEl.textContent="Evento fechado — pagamentos congelados."; return; }
+  if(!st.backendOk){ settlementShowPendingBackend(); return; }
+  if(st.paySending) return;
+  const sellerId=st.paySellerId;
+  if(!sellerId){ if(errEl) errEl.textContent="Selecione o garçom."; return; }
+  const beneficiary=document.getElementById("settlementPayBeneficiary")?.value||"ORGANIZACAO";
+  const method=document.getElementById("settlementPayMethod")?.value||"DINHEIRO";
+  const note=(document.getElementById("settlementPayNote")?.value||"").trim().slice(0,200);
+  const raw=(document.getElementById("settlementPayAmount")?.value||"").trim();
+  const cents=settlementParseExpression(raw);
+  if(cents===null || cents<=0){ if(errEl) errEl.textContent="Informe um valor válido maior que zero (ex.: 830+640,19). Nada foi registrado."; return; }
+  if(st.closuresBySeller?.[sellerId]){ if(errEl) errEl.textContent="Acerto deste garçom já fechado — pagamentos congelados."; return; }
+  if(!st.payBatchId) st.payBatchId=settlementNewUuid();
+  const batchId=st.payBatchId;
+  const btn=document.getElementById("settlementPaySend");
+  st.paySending=true;
+  if(btn){ btn.disabled=true; btn.textContent="Registrando..."; }
+  try{
+    const {error}=await supabaseClient.rpc("create_settlement_payment",{
+      p_event_id:st.eventId, p_seller_id:sellerId, p_beneficiary_type:beneficiary,
+      p_amount:cents/100, p_method:method, p_paid_at:new Date().toISOString(),
+      p_notes:note||null, p_client_mutation_id:batchId
+    });
+    if(error) throw error;
+    st.payBatchId=null;
+    const amtEl=document.getElementById("settlementPayAmount"); if(amtEl) amtEl.value="";
+    const prev=document.getElementById("settlementPayPreview"); if(prev) prev.textContent="";
+    const noteEl=document.getElementById("settlementPayNote"); if(noteEl) noteEl.value="";
+    await settlementLoadTeamAndEntries(st.eventId);
+    settlementRenderPayArea();
+    settlementRenderCloseArea();
+    const gen=document.getElementById("settlementGeneralArea");
+    if(gen) gen.innerHTML=settlementGeneralReportHtml();
+    if(okEl) okEl.textContent="Pagamento registrado.";
+  }catch(error){
+    if(settlementIsBackendMissingError(error)){ st.backendOk=false; settlementShowPendingBackend(); settlementRenderBody(); return; }
+    if(errEl) errEl.textContent=`Não foi possível registrar: ${error.message} Toque em Registrar de novo para tentar com segurança — o mesmo envio (client_mutation_id) é reutilizado e não duplica.`;
+  }finally{
+    st.paySending=false;
+    const b2=document.getElementById("settlementPaySend");
+    if(b2){ b2.disabled=false; b2.textContent="💵 Registrar pagamento"; }
+  }
+}
+function settlementRenderCloseArea(){
+  const area=document.getElementById("settlementCloseArea");
+  if(!area) return;
+  const st=SETTLEMENT_STATE;
+  const sellerId=st.closeSellerId;
+  if(!sellerId){ area.innerHTML=`<div class="muted">Selecione um garçom para fechar o acerto dele.</div>`; return; }
+  const calc=settlementCompute(sellerId);
+  if(calc.closed){
+    area.innerHTML=`<div class="settlement-detail"><div class="eyebrow">ACERTO FECHADO</div>${settlementRow("Venda (líquida)",calc.netCents)}${settlementRow("Repasse organização",calc.orgTransferCents)}${settlementRow("Repasse líder",calc.leaderTransferCents)}${settlementRow("Organização · falta",calc.orgShortfallCents)}<div class="muted" style="margin-top:6px">Snapshot congelado${calc.closure?.closed_at?` em ${new Date(calc.closure.closed_at).toLocaleString("pt-BR")}`:""}. Lançamentos e pagamentos travados para este garçom.</div></div>`;
+    return;
+  }
+  area.innerHTML=`<div class="settlement-detail"><div class="eyebrow">PRÉVIA DO FECHAMENTO</div>${settlementRow("Venda (líquida)",calc.netCents)}${settlementRow("Repasse organização",calc.orgTransferCents,true)}${settlementRow("Repasse líder",calc.leaderTransferCents,true)}${settlementRow("Organização · falta",calc.orgShortfallCents,true)}<div class="muted" style="margin-top:6px">Ao fechar, o backend tira o snapshot com a config do evento (${calc.waiterPercent}%/${calc.leaderPercent}%/faixas) e trava este garçom. O fechamento do evento continua na tela de Eventos.</div></div>`;
+}
+async function settlementCloseSellerAcerto(){
+  const st=SETTLEMENT_STATE;
+  const errEl=document.getElementById("settlementCloseError");
+  const okEl=document.getElementById("settlementCloseSuccess");
+  if(errEl) errEl.textContent=""; if(okEl) okEl.textContent="";
+  if(st.closeSending) return;
+  const sellerId=st.closeSellerId;
+  if(!sellerId){ if(errEl) errEl.textContent="Selecione o garçom."; return; }
+  if(!st.backendOk){ settlementShowPendingBackend(); return; }
+  if(st.closuresBySeller?.[sellerId]){ if(errEl) errEl.textContent="Acerto deste garçom já fechado."; return; }
+  const seller=st.sellers.find(s=>s.user_id===sellerId);
+  if(!confirm(`Fechar o acerto de ${seller?.name||"garçom"}?\n\nO snapshot fica congelado: não entram mais lançamentos nem pagamentos para ele neste evento. O evento em si continua aberto até ser fechado na tela de Eventos.`)) return;
+  const btn=document.getElementById("settlementCloseSellerBtn");
+  st.closeSending=true;
+  if(btn){ btn.disabled=true; btn.textContent="Fechando..."; }
+  try{
+    const {data,error}=await supabaseClient.rpc("close_settlement",{p_event_id:st.eventId,p_seller_id:sellerId});
+    if(error) throw error;
+    const row=Array.isArray(data)?data[0]:data;
+    if(row) st.closuresBySeller[sellerId]=row;
+    await settlementLoadTeamAndEntries(st.eventId);
+    settlementRenderBody();
+    const ok2=document.getElementById("settlementCloseSuccess");
+    if(ok2) ok2.textContent="Acerto fechado e congelado para este garçom.";
+  }catch(error){
+    if(settlementIsBackendMissingError(error)){ st.backendOk=false; settlementShowPendingBackend(); settlementRenderBody(); return; }
+    if(errEl) errEl.textContent=error.message||String(error);
+  }finally{
+    st.closeSending=false;
+    const b2=document.getElementById("settlementCloseSellerBtn");
+    if(b2){ b2.disabled=false; b2.textContent="🔒 Fechar acerto deste garçom"; }
+  }
+}
 
 init();

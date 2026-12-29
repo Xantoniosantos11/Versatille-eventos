@@ -322,3 +322,15 @@ body.has-bottom-nav.sale-page-has-cartbar .content{padding-bottom:190px}
 .login-create-link{display:block;text-align:center;margin-top:12px;font-size:13px;font-weight:700;color:var(--gold-text,var(--accent));text-decoration:none}
 .login-forgot-link{display:block;width:100%;text-align:center;margin-top:8px;font-size:13px;font-weight:700;color:var(--gold-text,var(--accent));background:none;border:0;padding:8px 4px;min-height:44px;cursor:pointer}
 .login-forgot-link:active{transform:translateY(1px)}
+/* ===== Acerto ADM (FRONT local; BACK-ACERTO pendente) =====
+   Só tokens dos 3 temas; nenhum .dot novo; comprovante ~360px p/ PNG. */
+.settlement-line{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);align-items:flex-start}
+.settlement-line strong{white-space:nowrap}
+.settlement-line-strong{font-size:16px;border-bottom-width:2px}
+.settlement-detail{margin-top:4px}
+.settlement-receipt{width:360px;max-width:100%;margin:0 auto;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:var(--shadow-card)}
+.settlement-receipt-head{border-bottom:2px solid var(--accent);padding-bottom:10px;margin-bottom:10px;line-height:1.55;font-size:13px}
+.settlement-receipt-section{margin-top:12px}
+.settlement-sign{margin-top:22px;font-size:12px;color:var(--muted)}
+.settlement-sign-line{border-bottom:1px solid var(--muted);height:28px;margin-top:4px}
+[data-theme="c-clara"] .settlement-receipt{border-color:var(--soft-line)}
