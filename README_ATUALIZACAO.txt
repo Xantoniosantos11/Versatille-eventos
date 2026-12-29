@@ -10,10 +10,10 @@ Esta versão reúne:
 - organização somente leitura;
 - PWA/instalação.
 
-BANCO:
+BANCO (leia também RELATORIO_ENTREGA_ETAPAS_3_4_5.md):
 - A função create_sale() existente NÃO é substituída.
-- A nova função usada pelo app é create_sale_split(uuid,jsonb,jsonb).
-- Não executar novamente a SQL se create_sale_split já estiver criada, salvo se houver necessidade de atualização futura.
+- O app chama create_sale_split(uuid,jsonb,jsonb), cuja definição real NÃO foi versionada nem inspecionada nesta sessão.
+- Não substituir nem recriar essa RPC sem exportar/analisar a definição real e aprovar em homologação.
 
 APP:
 - Em ADM > Eventos > Períodos, o ADM cria cada período manualmente.

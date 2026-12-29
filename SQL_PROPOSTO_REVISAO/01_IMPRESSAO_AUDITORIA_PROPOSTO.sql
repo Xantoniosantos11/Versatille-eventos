@@ -1,0 +1,50 @@
+-- =====================================================================
+-- VERSATILLE EVENTOS — IMPRESSÃO E AUDITORIA
+-- ESBOÇO NÃO EXECUTÁVEL — NÃO É MIGRAÇÃO
+-- =====================================================================
+-- Este arquivo foi mantido apenas como registro do desenho pretendido.
+-- NÃO contém SQL executável de implantação. O banco não foi inspecionado
+-- nesta sessão e nenhum nome de tabela, coluna, RPC, policy ou role pode ser
+-- tratado como existente.
+--
+-- NÃO colar este arquivo no SQL Editor. Antes de qualquer implementação,
+-- execute SOMENTE o arquivo 03_LEITURA_DO_BANCO_REAL.sql, registre os
+-- resultados e faça uma revisão específica do schema, das RPCs, permissões,
+-- RLS e regras atuais.
+--
+-- É proibido, sem análise e aprovação explícitas:
+--   * CREATE OR REPLACE de RPC ou função existente;
+--   * DROP/ALTER de policy, trigger, publicação, índice ou tabela;
+--   * ALTER TABLE, backfill, grants/revokes ou mudança de RLS;
+--   * assumir numeração de pedido, nomes de perfis ou foreign keys;
+--   * substituir create_sale() ou create_sale_split().
+--
+-- O arquivo não afirma que print_events, register_print_event,
+-- get_sale_print_history ou sales.order_number existam. Também não afirma que
+-- auditoria impeça duplicatas: registrar um evento depois da tentativa não
+-- prova que saiu papel e não torna duas requisições equivalentes.
+-- =====================================================================
+
+-- ESBOÇO NÃO EXECUTÁVEL (apenas requisitos para uma futura proposta):
+-- 1. Confirmar, por leitura do banco real, a origem da venda, identidade do
+--    vendedor, evento, status e autorização efetivamente disponíveis.
+-- 2. Definir com o responsável se a auditoria será tabela nova, extensão de
+--    tabela existente ou mecanismo já presente. Não presumir nenhum deles.
+-- 3. Especificar uma operação de registro no backend sem alterar RPC de venda
+--    por substituição. A assinatura, segurança e transação só podem ser
+--    propostas depois de exportar/analisar as definições reais.
+-- 4. Preservar ou fortalecer RLS existente; nunca removê-la para viabilizar
+--    o frontend. Qualquer policy nova precisa de matriz de acesso e testes.
+-- 5. Separar claramente tentativa, aceitação pelo navegador/ponte e eventual
+--    confirmação física. Auditoria é observabilidade; não é garantia física,
+--    idempotência, retry seguro ou bloqueio universal de duplicatas.
+-- 6. Fazer a implementação do backend primeiro, em ambiente de homologação,
+--    e só então adaptar/publicar o frontend. Este repositório não autoriza
+--    alteração de app.js ou print-service.js nesta revisão.
+
+-- Não há comandos SQL executáveis neste arquivo por decisão de segurança.
+-- Consulte 03_LEITURA_DO_BANCO_REAL.sql para as consultas de inspeção.
+
+-- =====================================================================
+-- FIM: ESBOÇO NÃO EXECUTÁVEL. Nenhuma migração foi criada ou executada.
+-- =====================================================================

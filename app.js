@@ -7,7 +7,7 @@ async function loadEventOperationsControls(eventId, targetId="eventOperationsPan
   c.innerHTML = `<div class="card muted">Carregando controle operacional...</div>`;
 
   const [evR, hoursR, periodsR, sellersR, accessR] = await Promise.all([
-    supabaseClient.from("events").select("id,name,event_date,location,status").eq("id",eventId).maybeSingle(),
+    supabaseClient.from("events").select("id,name,event_date,location,status,closed_at").eq("id",eventId).maybeSingle(),
     supabaseClient.from("event_operating_hours").select("start_time,end_time,active").eq("event_id",eventId).maybeSingle(),
     supabaseClient.from("event_operating_periods").select("id,period_start,period_end,created_at").eq("event_id",eventId).order("period_start",{ascending:false}),
     supabaseClient.from("event_sellers").select("user_id,active,profiles(full_name)").eq("event_id",eventId).order("created_at",{ascending:true}),
@@ -33,14 +33,14 @@ async function loadEventOperationsControls(eventId, targetId="eventOperationsPan
       const a=pa.find(x=>x.seller_id===s.user_id);
       const name=s.profiles?.full_name||`Garçom ${String(s.user_id).slice(0,8)}`;
       let status="Não liberado";
-      if(a && !a.closed_at) status="🟢 Liberado";
+      if(a && a.released_at && !a.closed_at) status="🟢 Liberado";
       if(a && a.closed_at) status="🔒 Fechado";
       return `<div class="card" style="margin-top:8px;padding:12px">
         <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap">
           <div><strong>🍹 ${escapeHtml(name)}</strong><br><span class="muted">${status}</span></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             ${(!a || a.closed_at) && !closed ? `<button class="primary compact" data-release-period="${period.id}" data-release-seller="${s.user_id}">🟢 Liberar</button>` : ""}
-            ${a && !a.closed_at && !closed ? `<button class="danger-btn small-btn" data-close-seller-period="${period.id}" data-close-seller="${s.user_id}">🔒 Fechar</button>` : ""}
+            ${a && a.released_at && !a.closed_at && !closed ? `<button class="danger-btn small-btn" data-close-seller-period="${period.id}" data-close-seller="${s.user_id}">🔒 Fechar</button>` : ""}
             ${a ? `<button class="ghost small-btn" data-seller-period-report="${period.id}" data-report-seller="${s.user_id}">📄 Ver fechamento</button>` : ""}
           </div>
         </div>
@@ -151,7 +151,14 @@ async function renderSellerPeriodReport(periodId,sellerId,eventId,targetId="even
   const productRows=Object.entries(products).map(([k,v])=>`<div style="display:flex;justify-content:space-between;padding:6px 0"><span>${escapeHtml(k)}</span><strong>${v}</strong></div>`).join("")||'<div class="muted">Nenhum produto.</div>';
   const saleRows=sales.map(s=>`<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div style="display:flex;justify-content:space-between"><strong>${new Date(s.created_at).toLocaleString("pt-BR")}</strong><strong>${formatMoney(s.total)}</strong></div><div class="muted">${escapeHtml((s.sale_items||[]).map(i=>`${i.quantity}× ${i.products?.name||"Produto"}`).join(", "))} • ${escapeHtml(s.status)}</div></div>`).join("")||'<div class="muted">Nenhuma venda neste período.</div>';
   const name=nameR.data?.full_name||"Garçom";
-  target.innerHTML=`<div class="card" style="margin-top:8px"><div class="eyebrow">FECHAMENTO INDIVIDUAL</div><h3>${escapeHtml(name)}</h3><div class="muted">${new Date(p.period_start).toLocaleString("pt-BR")} → ${new Date(p.period_end).toLocaleString("pt-BR")}</div><div class="grid" style="margin-top:10px"><div><strong>${confirmed.length}</strong><br><small>Vendas</small></div><div><strong>${formatMoney(revenue)}</strong><br><small>Total</small></div></div><h4>Pagamentos</h4>${paymentRows}<h4>Produtos</h4>${productRows}<h4>Vendas • data e hora</h4>${saleRows}<button class="ghost small-btn" style="margin-top:10px" onclick="window.print()">🖨️ Imprimir</button></div>`;
+  const saleIds=sales.map(x=>x.id);
+  let printRows=[];
+  if(saleIds.length){ const pr=await supabaseClient.from("print_events").select("sale_id,print_type,status").in("sale_id",saleIds); if(!pr.error) printRows=pr.data||[]; }
+  const originalCount=printRows.filter(x=>x.print_type==="ORIGINAL"&&x.status==="SUCESSO").length;
+  const reprintCount=printRows.filter(x=>x.print_type==="REIMPRESSAO"&&x.status==="SUCESSO").length;
+  const printSummary=`<h4>Controle de impressões</h4><div class="grid"><div><strong>${originalCount}</strong><br><small>Originais</small></div><div><strong>${reprintCount}</strong><br><small>Reimpressões</small></div></div>`;
+  target.innerHTML=`<div class="card" style="margin-top:8px"><div class="eyebrow">FECHAMENTO INDIVIDUAL</div><h3>${escapeHtml(name)}</h3><div class="muted">${new Date(p.period_start).toLocaleString("pt-BR")} → ${new Date(p.period_end).toLocaleString("pt-BR")}</div><div class="grid" style="margin-top:10px"><div><strong>${confirmed.length}</strong><br><small>Vendas</small></div><div><strong>${formatMoney(revenue)}</strong><br><small>Total</small></div></div><h4>Pagamentos</h4>${paymentRows}<h4>Produtos</h4>${productRows}${printSummary}<h4>Vendas • data e hora</h4>${saleRows}<button class="ghost small-btn" style="margin-top:10px" data-print-seller-close>🖨️ Imprimir fechamento</button></div>`;
+  target.querySelector("[data-print-seller-close]")?.addEventListener("click",()=>window.VersatillePrinter.printDocument("Fechamento do garçom",target.innerHTML));
 }
 async function saveEventOperationsHours() {
   const id=window.currentAdminEventId, start=document.getElementById("eventStartTime")?.value, end=document.getElementById("eventEndTime")?.value;
@@ -293,7 +300,9 @@ async function loadProfile(user){
     panelSubtitle.textContent = "Registre vendas do evento com seu usuário individual.";
   }
 
+  renderBottomNav(null);
   admArea.classList.toggle("hidden", profile.role !== "ADM");
+  if(profile.role === "ADM") loadAdmKpis();
   sellerArea.classList.toggle("hidden", profile.role !== "VENDEDOR");
   organizationArea.classList.toggle("hidden", profile.role !== "ORGANIZACAO");
   showDashboard();
@@ -328,11 +337,14 @@ loginForm.addEventListener("submit", async (e)=>{
 });
 
 logoutBtn.addEventListener("click", async ()=>{
+  unsubscribeEventRealtime();
   await supabaseClient.auth.signOut();
 });
 
 
 async function handleDashboardSection(section){
+  window.__versatilleCurrentSection=section;
+  renderBottomNav(section);
   if(section === "events") await openEvents();
   else if(section === "products") await openProducts();
   else if(section === "users") await openEventSellers();
@@ -523,37 +535,88 @@ function escapeHtml(value){
 
 // ===== IMPRESSAO E AUDITORIA =====
 async function getSaleForPrint(saleId){
-  const {data,error}=await supabaseClient.from("sales").select("id,order_number,event_id,seller_id,total,status,created_at,sale_items(quantity,unit_price,products(name))").eq("id",saleId).single();
+  const {data,error}=await supabaseClient.from("sales").select("id,event_id,seller_id,total,status,created_at,sale_items(quantity,unit_price,products(name)),payments(method,amount)").eq("id",saleId).single();
   if(error) throw error;
-  const {data:name}=await supabaseClient.from("profiles").select("full_name").eq("id",data.seller_id).maybeSingle();
-  data.seller_name=name?.full_name||"Garçom";
+  const [nameR,eventR]=await Promise.all([
+    supabaseClient.from("profiles").select("full_name").eq("id",data.seller_id).maybeSingle(),
+    data.event_id ? supabaseClient.from("events").select("name").eq("id",data.event_id).maybeSingle() : Promise.resolve({data:null})
+  ]);
+  data.seller_name=nameR.data?.full_name||"Garçom";
+  data.event_name=eventR.data?.name||null;
+  // order_number pode não existir no banco real (SQL proposto ainda não
+  // executado): buscar em consulta separada e tolerar a ausência.
+  try{
+    const {data:ord,error:ordErr}=await supabaseClient.from("sales").select("order_number").eq("id",saleId).maybeSingle();
+    data.order_number=ordErr ? null : (ord?.order_number ?? null);
+  }catch{ data.order_number=null; }
   return data;
 }
 async function printSaleOriginal(saleId){
   if(window.currentProfileRole!=="VENDEDOR") return;
-  try{ await window.VersatillePrinter.printOrder(await getSaleForPrint(saleId),"ORIGINAL"); }
-  catch(err){ console.error(err); alert("A venda foi registrada, mas não foi possível preparar a impressão: "+(err.message||err)); }
+  try{ return await window.VersatillePrinter.printOrder(await getSaleForPrint(saleId),"ORIGINAL"); }
+  catch(err){
+    if(err?.code==="AUDIT_FAILED_AFTER_PRINT"){
+      console.error("printSaleOriginal audit:",err);
+      alert("A ficha pode ter sido enviada, mas a auditoria não foi registrada. Não repita a impressão; chame o ADM para verificar.");
+      return "AUDIT_FAILED_AFTER_PRINT";
+    }
+    
+    console.error(err);
+    alert("A venda foi registrada, mas não foi possível preparar a impressão: "+(err.message||err));
+    return false;
+  }
 }
 async function reprintSaleAsAdmin(saleId){
   if(window.currentProfileRole!=="ADM"){ alert("Somente ADM pode reimprimir pedidos."); return; }
-  const reason=prompt("Motivo da reimpressão:","Ficha perdida / danificada");
+  const reason=prompt("Motivo da reimpressão (obrigatório):","");
   if(reason===null) return;
   if(!reason.trim()) return alert("Informe o motivo da reimpressão.");
   try{ await window.VersatillePrinter.printOrder(await getSaleForPrint(saleId),"REIMPRESSAO",reason.trim()); }
-  catch(err){ alert("Não foi possível reimprimir: "+(err.message||err)); }
+  catch(err){
+    if(err?.code==="AUDIT_FAILED_AFTER_PRINT"){
+      console.error("reprintSaleAsAdmin audit:",err);
+      alert("A ficha pode ter sido enviada, mas a auditoria não foi registrada. Não repita a reimpressão; verifique o evento e chame o ADM responsável.");
+      return;
+    }
+    alert("Não foi possível reimprimir: "+(err.message||err));
+  }
 }
 async function renderPrintAudit(eventId){
   const host=document.getElementById("printAuditArea");
   if(!host) return;
   try{
-    const {data,error}=await supabaseClient.from("print_events").select("id,sale_id,seller_id,requested_by,print_type,copy_number,status,reason,created_at,sales(order_number),seller:profiles!print_events_seller_id_fkey(full_name),requester:profiles!print_events_requested_by_fkey(full_name)").eq("event_id",eventId).order("created_at",{ascending:false}).limit(5000);
+    const {data,error}=await supabaseClient.from("print_events")
+      .select("id,sale_id,seller_id,requested_by,print_type,copy_number,status,reason,created_at")
+      .eq("event_id",eventId).order("created_at",{ascending:false}).limit(5000);
     if(error) throw error;
-    const rows=data||[], originals=rows.filter(x=>x.print_type==="ORIGINAL"&&x.status==="SUCESSO"), reprints=rows.filter(x=>x.print_type==="REIMPRESSAO"&&x.status==="SUCESSO");
-    const grouped={}; reprints.forEach(x=>grouped[x.sale_id]=(grouped[x.sale_id]||0)+1);
-    const details=Object.entries(grouped).map(([saleId,count])=>{ const r=reprints.find(x=>x.sale_id===saleId); return `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><strong>Pedido Nº ${escapeHtml(r?.sales?.order_number||saleId)}</strong><br><small class="muted">Garçom: ${escapeHtml(r?.seller?.full_name||"Garçom")} • ${count} reimpressão(ões)</small><br><small class="muted">Última: ${r?.created_at?new Date(r.created_at).toLocaleString("pt-BR"):""}</small> <button class="ghost small-btn" data-reprint-sale="${saleId}">🖨️ Reimprimir</button></div>`; }).join("")||'<div class="muted">Nenhuma reimpressão registrada.</div>';
+    const rows=data||[];
+    const originals=rows.filter(x=>x.print_type==="ORIGINAL"&&x.status==="SUCESSO");
+    const reprints=rows.filter(x=>x.print_type==="REIMPRESSAO"&&x.status==="SUCESSO");
+    const ids=[...new Set(rows.flatMap(x=>[x.seller_id,x.requested_by]).filter(Boolean))];
+    const saleIds=[...new Set(rows.map(x=>x.sale_id).filter(Boolean))];
+    const [profilesR,salesR]=await Promise.all([
+      ids.length ? supabaseClient.from("profiles").select("id,full_name").in("id",ids) : Promise.resolve({data:[]}),
+      saleIds.length ? supabaseClient.from("sales").select("id,order_number").in("id",saleIds) : Promise.resolve({data:[]})
+    ]);
+    if(profilesR.error) throw profilesR.error;
+    let salesRows=salesR.data||[];
+    if(salesR.error){
+      // order_number pode não existir no banco real: recarrega só por id.
+      const fallback=await supabaseClient.from("sales").select("id").in("id",saleIds);
+      if(fallback.error) throw fallback.error;
+      salesRows=fallback.data||[];
+    }
+    const names=Object.fromEntries((profilesR.data||[]).map(x=>[x.id,x.full_name||"Usuário"]));
+    const orders=Object.fromEntries(salesRows.map(x=>[x.id,x.order_number||x.id]));
+    const grouped={};
+    reprints.forEach(x=>{(grouped[x.sale_id]||(grouped[x.sale_id]=[])).push(x);});
+    const details=Object.entries(grouped).map(([saleId,list])=>{
+      const last=list[0];
+      return `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><strong>Pedido Nº ${escapeHtml(orders[saleId]||saleId)}</strong><br><small class="muted">Garçom: ${escapeHtml(names[last.seller_id]||"Garçom")} • ${list.length} reimpressão(ões)</small><br><small class="muted">Última: ${new Date(last.created_at).toLocaleString("pt-BR")} • ADM: ${escapeHtml(names[last.requested_by]||"ADM")}</small><br><small class="muted">Motivo: ${escapeHtml(last.reason||"Não informado")}</small><br><button class="ghost small-btn" data-reprint-sale="${saleId}">🖨️ Reimprimir</button></div>`;
+    }).join("")||'<div class="muted">Nenhuma reimpressão registrada.</div>';
     host.innerHTML=`<div class="card"><div class="eyebrow">CONTROLE DE IMPRESSÕES</div><div class="grid"><div><strong>${originals.length}</strong><br><small>Impressões originais</small></div><div><strong>${reprints.length}</strong><br><small>Reimpressões</small></div></div><h4>Pedidos reimpressos</h4>${details}</div>`;
     host.querySelectorAll("[data-reprint-sale]").forEach(b=>b.onclick=async()=>{await reprintSaleAsAdmin(b.dataset.reprintSale); await renderPrintAudit(eventId);});
-  }catch(err){ host.innerHTML=`<div class="card error">Não foi possível carregar a auditoria de impressão: ${escapeHtml(err.message||String(err))}</div>`; }
+  }catch(err){host.innerHTML=`<div class="card error">Não foi possível carregar a auditoria de impressão: ${escapeHtml(err.message||String(err))}</div>`;}
 }
 
 async function openProducts(){
@@ -1093,6 +1156,7 @@ async function loadStockList(eventId){
       </div>
     </article>`;
   }).join("");
+
 }
 
 async function loadStockHistory(eventId){
@@ -1185,7 +1249,13 @@ async function registerStockMovement(e){
 let saleState = {
   event: null,
   products: [],
-  cart: []
+  cart: [],
+  search: "",
+  category: "TODOS",
+  stockByProduct: {},
+  pendingMutationId: null,
+  submissionBlocked: false,
+  stockLoaded: false
 };
 
 async function getSellerEvent(){
@@ -1210,7 +1280,20 @@ async function getSellerEvent(){
     return { error: { message: "Seu evento não está aberto para vendas." } };
   }
 
-  return { event: openLinks[0].events };
+  const event=openLinks[0].events;
+  const now=new Date();
+  const [{data:periods,error:periodError},{data:access,error:accessError}]=await Promise.all([
+    supabaseClient.from("event_operating_periods").select("id,period_start,period_end").eq("event_id",event.id),
+    supabaseClient.from("event_seller_period_access").select("period_id,released_at,closed_at").eq("event_id",event.id).eq("seller_id",user.id)
+  ]);
+  if(periodError || accessError) return { error: { message: "Não foi possível verificar a liberação do período. Atualize a tela ou procure o ADM." } };
+  const accessByPeriod=new Map((access||[]).map(a=>[a.period_id,a]));
+  const released=(periods||[]).some(p=>{
+    const a=accessByPeriod.get(p.id);
+    return a?.released_at && !a.closed_at && now>=new Date(p.period_start) && now<new Date(p.period_end);
+  });
+  if(!released) return { error: { message: "Você não está liberado para vender neste período. Confirme o horário/período com o ADM." } };
+  return { event, periodVerified:true };
 }
 
 async function openNewSale(){
@@ -1223,23 +1306,34 @@ async function openNewSale(){
         <button id="backSale" class="ghost">← Voltar</button>
         <div class="eyebrow">VENDAS</div>
         <h1>Nova venda</h1>
-        <p id="saleEventInfo" class="muted">Carregando evento...</p>
       </div>
     </div>
 
-    <div class="card">
-      <label>Produto
+    <div class="card hero-event">
+      <div class="eyebrow">EVENTO ATUAL</div>
+      <div class="event-name" id="saleEventName">Carregando...</div>
+      <p id="saleEventInfo" class="muted" style="margin:4px 0 10px">Carregando evento...</p>
+      <span id="saleReleasePill" class="release-pill blocked"><span class="dot"></span><span>Verificando liberação...</span></span>
+    </div>
+
+    <div class="sale-tools">
+      <input id="saleSearch" class="sale-search" type="search" placeholder="🔎 Buscar produto..." autocomplete="off">
+      <div id="saleCategoryChips" class="chip-row"></div>
+    </div>
+
+    <div id="saleProductGrid" class="sale-grid" style="margin-top:10px"></div>
+    <p id="saleFormError" class="error"></p>
+
+    <div class="card" style="margin-top:12px">
+      <label>Produto selecionado
         <select id="saleProductSelect" class="select">
-          <option value="">Carregando produtos...</option>
+          <option value="">Toque em um produto na grade acima</option>
         </select>
       </label>
-
       <label>Quantidade
         <input id="saleQty" type="number" min="1" step="1" value="1" inputmode="numeric">
       </label>
-
       <button id="addSaleItem" class="primary compact" type="button">+ Adicionar ao pedido</button>
-      <p id="saleFormError" class="error"></p>
     </div>
 
     <div class="card">
@@ -1276,24 +1370,35 @@ async function openNewSale(){
       <button id="confirmSale" class="primary" type="button">Confirmar venda</button>
       <p id="saleSubmitError" class="error"></p>
     </div>
+
+    <div id="saleCartBar" class="cart-bar hidden">
+      <div class="cart-bar-info">
+        <div id="saleCartBarItems" class="cart-bar-items">Nenhum item ainda</div>
+        <div id="saleCartBarTotal" class="cart-bar-total">R$ 0,00</div>
+      </div>
+      <button id="saleCartBarConfirm" class="primary" type="button">Confirmar</button>
+    </div>
   `;
 
   document.getElementById("backSale").onclick = () => {
+    document.body.classList.remove("sale-page-has-cartbar");
     content.innerHTML = oldHtml;
     rebindDashboardButtons();
   };
 
   document.getElementById("addSaleItem").onclick = addItemToSale;
   document.getElementById("confirmSale").onclick = confirmSale;
+  document.getElementById("saleCartBarConfirm").onclick = confirmSale;
 
   document.getElementById("splitPaymentToggle").addEventListener("change", toggleSplitPaymentUI);
   document.getElementById("addSplitPaymentBtn").addEventListener("click", addSplitPaymentRow);
 
-  saleState = { event: null, products: [], cart: [], splitPayments: [] };
+  saleState = { event: null, products: [], cart: [], splitPayments: [], search: "", category: "TODOS", stockByProduct: {}, pendingMutationId: null, submissionBlocked: false, stockLoaded: false };
   renderSplitPayments();
 
   const eventResult = await getSellerEvent();
   if(eventResult.error){
+    const heroName=document.getElementById("saleEventName"); if(heroName) heroName.textContent="Evento não carregado";
     document.getElementById("saleEventInfo").textContent = eventResult.error.message;
     document.getElementById("saleFormError").textContent = eventResult.error.message;
     document.getElementById("addSaleItem").disabled = true;
@@ -1302,9 +1407,14 @@ async function openNewSale(){
   }
 
   saleState.event = eventResult.event;
+  document.getElementById("saleEventName").textContent = eventResult.event.name;
   document.getElementById("saleEventInfo").textContent =
     `${eventResult.event.name} • ${formatDate(eventResult.event.event_date)}`;
+  const pill=document.getElementById("saleReleasePill");
+  if(pill){ pill.classList.remove("blocked"); pill.querySelector("span:last-child").textContent="Período atual liberado para venda"; }
 
+  document.getElementById("saleSearch")?.addEventListener("input",e=>{ saleState.search=e.target.value.trim().toLowerCase(); renderSaleProductGrid(); });
+  subscribeEventRealtime(eventResult.event.id);
   await loadSaleProducts();
   renderSaleCart();
 }
@@ -1326,6 +1436,20 @@ async function loadSaleProducts(){
 
   saleState.products = data || [];
 
+  saleState.stockLoaded=false;
+  if(saleState.event?.id){
+    const {data:stockData,error:stockError}=await supabaseClient.from("event_stock").select("product_id,current_quantity,minimum_quantity").eq("event_id",saleState.event.id);
+    if(stockError){
+      saleState.stockByProduct={};
+      document.getElementById("saleFormError").textContent="Não foi possível confirmar o estoque. Atualize a tela antes de registrar a venda.";
+    } else {
+      saleState.stockByProduct=Object.fromEntries((stockData||[]).map(x=>[x.product_id,{current:Number(x.current_quantity),minimum:Number(x.minimum_quantity)}]));
+      saleState.stockLoaded=true;
+    }
+  }
+  renderSaleCategoryChips();
+  renderSaleProductGrid();
+
   if(!saleState.products.length){
     select.innerHTML = `<option value="">Nenhum produto ativo cadastrado</option>`;
     return;
@@ -1336,6 +1460,65 @@ async function loadSaleProducts(){
     saleState.products.map(p =>
       `<option value="${p.id}">${escapeHtml(p.name)} • ${formatMoney(p.price)}</option>`
     ).join("");
+}
+
+
+function saleFilteredProducts(){
+  const q=(saleState.search||"").toLowerCase();
+  return (saleState.products||[]).filter(p=>{
+    if(saleState.category!=="TODOS" && (p.category||"")!==saleState.category) return false;
+    if(q && !String(p.name||"").toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+function renderSaleCategoryChips(){
+  const host=document.getElementById("saleCategoryChips");
+  if(!host) return;
+  const cats=["TODOS",...new Set((saleState.products||[]).map(p=>p.category).filter(Boolean))];
+  host.innerHTML=cats.map(c=>`<button type="button" class="chip ${saleState.category===c?'active':''}" data-sale-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("");
+  host.querySelectorAll("[data-sale-cat]").forEach(b=>b.onclick=()=>{ saleState.category=b.dataset.saleCat; renderSaleCategoryChips(); renderSaleProductGrid(); });
+}
+function renderSaleProductGrid(){
+  const grid=document.getElementById("saleProductGrid");
+  if(!grid) return;
+  const list=saleFilteredProducts();
+  if(!list.length){ grid.innerHTML=`<div class="card muted" style="grid-column:1/-1">Nenhum produto encontrado.</div>`; return; }
+  grid.innerHTML=list.map(p=>{
+    const st=saleState.stockByProduct[p.id];
+    const current=st?st.current:null;
+    const minimum=st?st.minimum:0;
+    const inCart=saleState.cart.find(i=>i.product_id===p.id);
+    const qty=inCart?inCart.quantity:0;
+    const out=current!==null && current<=0;
+    const low=current!==null && !out && current<=Math.max(minimum,5);
+    return `<button type="button" class="prod-tile ${qty?'selected':''} ${out?'out':''} ${low?'low':''}" data-sale-tile="${escapeHtml(p.id)}" ${out?"disabled":""}>
+      ${qty?`<span class="prod-qty">${qty}</span>`:""}
+      <span class="prod-icon" aria-hidden="true">🍹</span>
+      <span class="prod-name">${escapeHtml(p.name)}</span>
+      ${p.category?`<span class="prod-cat">${escapeHtml(p.category)}</span>`:""}
+      <span class="prod-price">${formatMoney(p.price)}</span>
+      <span class="prod-stock">${current===null?"estoque n/d":out?"esgotado":low?`baixo: ${current} un.`:`estoque: ${current} un.`}</span>
+    </button>`;
+  }).join("");
+  grid.querySelectorAll("[data-sale-tile]").forEach(b=>b.onclick=()=>{
+    const sel=document.getElementById("saleProductSelect");
+    if(sel) sel.value=b.dataset.saleTile;
+    const q=document.getElementById("saleQty");
+    if(q) q.value="1";
+    addItemToSale();
+  });
+}
+function renderCartBar(){
+  const bar=document.getElementById("saleCartBar");
+  const totalEl=document.getElementById("saleCartBarTotal");
+  const itemsEl=document.getElementById("saleCartBarItems");
+  if(!bar||!totalEl||!itemsEl) return;
+  const total=getSaleTotal();
+  const count=saleState.cart.reduce((a,i)=>a+Number(i.quantity||0),0);
+  totalEl.textContent=formatMoney(total);
+  itemsEl.textContent=count?`${count} item(ns) no pedido`:"Nenhum item ainda";
+  bar.classList.toggle("hidden",!saleState.cart.length);
+  document.body.classList.toggle("sale-page-has-cartbar",saleState.cart.length>0);
 }
 
 function addItemToSale(){
@@ -1416,13 +1599,13 @@ function renderSaleCart(){
         <div style="margin-top:5px;font-weight:800">${formatMoney(item.quantity * item.price)}</div>
       </div>
       <div class="product-right">
-        <button class="ghost small-btn" type="button"
-          data-minus-sale="${item.product_id}">−</button>
-        <strong>${item.quantity}</strong>
-        <button class="ghost small-btn" type="button"
-          data-plus-sale="${item.product_id}">+</button>
+        <span class="qty-stepper">
+          <button class="ghost" type="button" data-minus-sale="${escapeHtml(item.product_id)}" aria-label="Diminuir quantidade">−</button>
+          <span class="qty-val">${item.quantity}</span>
+          <button class="ghost" type="button" data-plus-sale="${escapeHtml(item.product_id)}" aria-label="Aumentar quantidade">+</button>
+        </span>
         <button class="danger-btn small-btn" type="button"
-          data-remove-sale="${item.product_id}">Remover</button>
+          data-remove-sale="${escapeHtml(item.product_id)}">Remover</button>
       </div>
     </article>
   `).join("");
@@ -1432,6 +1615,8 @@ function renderSaleCart(){
   );
 
   totalEl.textContent = formatMoney(total);
+  renderSaleProductGrid();
+  renderCartBar();
 
   saleState.cart.forEach(item => {
     const minus = document.querySelector(`[data-minus-sale="${item.product_id}"]`);
@@ -1526,6 +1711,11 @@ async function confirmSale(){
   const error = document.getElementById("saleSubmitError");
   error.textContent = "";
 
+  if(saleState.submissionBlocked){
+    error.textContent = "O resultado da tentativa anterior é incerto. Não reenvie nesta sessão; confira Minhas vendas e peça ao ADM para verificar o evento antes de qualquer nova tentativa.";
+    return;
+  }
+
   if(!saleState.event){
     error.textContent = "Evento não encontrado.";
     return;
@@ -1533,6 +1723,11 @@ async function confirmSale(){
 
   if(!saleState.cart.length){
     error.textContent = "Adicione pelo menos um produto ao pedido.";
+    return;
+  }
+
+  if(!saleState.stockLoaded){
+    error.textContent = "Estoque desconhecido ou indisponível. Atualize a tela e confirme o estoque antes de registrar a venda.";
     return;
   }
 
@@ -1559,9 +1754,12 @@ async function confirmSale(){
   }
 
   const button = document.getElementById("confirmSale");
+  const barButton = document.getElementById("saleCartBarConfirm");
 
   button.disabled = true;
+  button.classList.add("btn-loading");
   button.textContent = "Registrando venda...";
+  if(barButton){ barButton.disabled=true; barButton.classList.add("btn-loading"); barButton.textContent="Enviando..."; }
 
   try{
     const items = saleState.cart.map(item => ({
@@ -1569,12 +1767,9 @@ async function confirmSale(){
       quantity: item.quantity
     }));
 
-    /*
-     * A função create_sale é a camada segura do banco:
-     * valida estoque, baixa estoque, grava venda, itens,
-     * pagamento, movimento e auditoria em uma única operação.
-     */
-    const { data, error: rpcError } = await supabaseClient.rpc(
+    // Usa somente a assinatura RPC existente. O cliente não implementa
+    // idempotência; portanto não repete uma chamada sem resultado confiável.
+    const rpcResult = await supabaseClient.rpc(
       "create_sale_split",
       {
         p_event_id: saleState.event.id,
@@ -1582,18 +1777,36 @@ async function confirmSale(){
         p_payments: payments
       }
     );
+    const rpcError = rpcResult.error;
+    const data = rpcResult.data;
 
     if(rpcError){
       console.error("create_sale:", rpcError);
-      error.textContent = rpcError.message || "Não foi possível registrar a venda.";
+      const message=String(rpcError.message||"");
+      const ambiguous=/network|fetch|timeout|timed out|aborted|abort|gateway|502|503|504|connection|offline/i.test(message);
+      if(ambiguous){
+        saleState.submissionBlocked=true;
+        error.textContent="A confirmação não teve resultado confiável. Não reenvie nesta sessão; confira Minhas vendas e peça ao ADM para verificar o evento.";
+      } else {
+        error.textContent = rpcError.message || "Não foi possível registrar a venda.";
+      }
       return;
     }
 
     const saleId = typeof data === "string" ? data : data?.id;
 
-    alert(
-      `Venda registrada com sucesso!${saleId ? `\nVenda: ${saleId}` : ""}`
-    );
+    let printMessage="";
+    if(saleId && window.currentProfileRole==="VENDEDOR"){
+      try{
+        const printed=await printSaleOriginal(saleId);
+        printMessage=printed==="AUDIT_FAILED_AFTER_PRINT" ? "\n⚠️ Ficha pode ter sido enviada, mas a auditoria não foi registrada. Não repita; chame o ADM." : printed===false ? "\n⚠️ Venda salva, mas a ficha não foi enviada para impressão." : "\n🧾 Ficha preparada para impressão.";
+      }catch(err){
+        console.error("printSaleOriginal:",err);
+        printMessage="\n⚠️ Venda salva, mas houve falha ao preparar a ficha.";
+      }
+    }
+
+    alert(`Venda registrada com sucesso!${saleId ? `\nPedido registrado.` : ""}${printMessage}`);
 
     saleState.cart = [];
     saleState.splitPayments = [];
@@ -1601,8 +1814,11 @@ async function confirmSale(){
     renderSplitPayments();
 
   } finally {
-    button.disabled = false;
+    button.disabled = saleState.submissionBlocked;
+    button.classList.remove("btn-loading");
     button.textContent = "Confirmar venda";
+    const barButton2 = document.getElementById("saleCartBarConfirm");
+    if(barButton2){ barButton2.disabled=saleState.submissionBlocked; barButton2.classList.remove("btn-loading"); barButton2.textContent="Confirmar"; }
   }
 }
 
@@ -1706,6 +1922,7 @@ async function loadMySales(){
           <span>${escapeHtml(payment)}</span>
           <strong>${formatMoney(sale.total)}</strong>
         </div>
+        ${status==="CONFIRMADA" ? `<button class="ghost small-btn" style="margin-top:10px" disabled title="Não repetir sem verificar com o ADM">🖨️ Impressão: verificar com ADM</button>` : ""}
       </article>
     `;
   }).join("");
@@ -1771,7 +1988,7 @@ async function openReports(){
     rebindDashboardButtons();
   };
   document.getElementById("reportEventSelect").onchange=loadEventReport;
-  document.getElementById("printReportBtn").onclick=()=>window.print();
+  document.getElementById("printReportBtn").onclick=()=>{ const r=document.getElementById("reportArea"); window.VersatillePrinter.printDocument("Relatório completo do evento",r?.innerHTML||""); };
 
   await loadReportEvents();
 }
@@ -1935,6 +2152,7 @@ async function loadEventReport(){
     ? `Fechado em ${new Date(event.closed_at).toLocaleString("pt-BR")}`
     : event.status==="ABERTO" ? "Evento ainda aberto" : `Status: ${event.status}`;
 
+  subscribeEventRealtime(eventId);
   statusEl.textContent=closedText;
   area.innerHTML=`
     <div class="card" id="printableReport">
@@ -2264,6 +2482,7 @@ async function loadOrganizationEventData(){
       <span>Acesso de Organização: somente leitura. Este painel não possui ações de alteração, exclusão ou criação.</span>
     </div>
   `;
+  subscribeEventRealtime(eventId);
   await setupDailyReport(eventId,"organizationDailyControls",null,false);
 }
 
@@ -2396,7 +2615,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
       }catch(err){out.innerHTML=`<div class="card error">${escapeHtml(err.message||String(err))}</div>`;}
     };
     sel.addEventListener("change",render);
-    document.getElementById(targetId+"PrintBtn")?.addEventListener("click",()=>window.print());
+    document.getElementById(targetId+"PrintBtn")?.addEventListener("click",()=>{ const c=document.getElementById(targetId+"Content"); window.VersatillePrinter.printDocument("Resumo diário",c?.innerHTML||""); });
     await render();
   } catch(err) {
     target.innerHTML=`<div class="card error">${escapeHtml(err.message||String(err))}</div>`;
@@ -2430,7 +2649,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=19",
+          "./service-worker.js?v=23",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
@@ -2482,6 +2701,76 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
   }
 })();
 
+/* ===== KPIs DO ADM (resumo primeiro; dados reais do banco) ===== */
+async function loadAdmKpis(){
+  const host=document.getElementById("admKpis");
+  if(!host || window.currentProfileRole!=="ADM") return;
+  const todayKey=dailyDateKeyFromLocalDate(new Date());
+  const r=dailyLocalRange(todayKey);
+  const [salesR,stockR]=await Promise.all([
+    supabaseClient.from("sales").select("id,total,status,created_at").gte("created_at",r.start).lt("created_at",r.end).limit(5000),
+    supabaseClient.from("event_stock").select("product_id,current_quantity,minimum_quantity").limit(5000)
+  ]);
+  if(salesR.error || stockR.error){ host.innerHTML=`<div class="card error">Não foi possível carregar os indicadores de hoje. Verifique a conexão/permissões.</div>`; return; }
+  const truncated=(salesR.data||[]).length>=5000 || (stockR.data||[]).length>=5000;
+  const confirmed=(salesR.data||[]).filter(x=>x.status==="CONFIRMADA");
+  const revenue=confirmed.reduce((a,x)=>a+Number(x.total||0),0);
+  const low=(stockR.data||[]).filter(x=>Number(x.current_quantity||0)<=Number(x.minimum_quantity||0)).length;
+  host.innerHTML=`<div class="kpi-row">
+    <div class="kpi-card"><div class="eyebrow">FATURAMENTO HOJE</div><div class="kpi-value">${formatMoney(revenue)}</div><div class="kpi-sub">vendas confirmadas de hoje${truncated?" (parcial: limite atingido)":""}</div></div>
+    <div class="kpi-card"><div class="eyebrow">VENDAS HOJE</div><div class="kpi-value">${confirmed.length}</div><div class="kpi-sub">confirmadas${truncated?" (parcial)":""}</div></div>
+    <div class="kpi-card ${low?'alert':''}"><div class="eyebrow">ESTOQUE BAIXO</div><div class="kpi-value">${low}</div><div class="kpi-sub">produto(s) no mínimo ou abaixo${truncated?" (parcial)":""}</div></div>
+  </div>`;
+}
+
+/* ===== Navegacao inferior (ligada as telas existentes) ===== */
+function renderBottomNav(activeSection){
+  const nav=document.getElementById("bottomNav");
+  if(!nav) return;
+  const role=window.currentProfileRole;
+  let items=[];
+  if(role==="ADM") items=[["events","🎪","Eventos"],["products","🍹","Produtos"],["stock","📦","Estoque"],["users","👥","Acessos"],["reports","📊","Relatórios"]];
+  else if(role==="VENDEDOR") items=[["sale","🛒","Nova venda"],["mySales","🧾","Minhas vendas"]];
+  else if(role==="ORGANIZACAO") items=[["organizationDashboard","👁️","Painel"]];
+  nav.innerHTML=items.map(([sec,icon,label])=>`<button type="button" data-bottom-nav="${escapeHtml(sec)}" class="${activeSection===sec?'active':''}"><span class="bn-icon">${icon}</span><span>${escapeHtml(label)}</span></button>`).join("");
+  nav.classList.toggle("visible",items.length>0);
+  document.body.classList.toggle("has-bottom-nav",items.length>0);
+  nav.querySelectorAll("[data-bottom-nav]").forEach(b=>b.onclick=()=>handleDashboardSection(b.dataset.bottomNav));
+}
+
+/* ===== Realtime por evento (postgres_changes) =====
+   A verdade é o Postgres/RPC; o realtime é só notificação para refazer
+   o fetch. Sem policy de SELECT (RLS), os eventos simplesmente não chegam.
+   Pré-requisito no banco: tabelas na publication supabase_realtime
+   (ver SQL_PROPOSTO_REVISAO/02_REALTIME_E_IDEMPOTENCIA_PROPOSTO.sql). */
+let versatilleRealtimeChannel=null;
+function subscribeEventRealtime(eventId){
+  unsubscribeEventRealtime();
+  if(!eventId || !supabaseClient?.channel) return;
+  try{
+    versatilleRealtimeChannel=supabaseClient
+      .channel(`versatille-event-${eventId}`)
+      .on("postgres_changes",{event:"*",schema:"public",table:"sales",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
+      .on("postgres_changes",{event:"*",schema:"public",table:"event_stock",filter:`event_id=eq.${eventId}`},()=>{ refreshCurrentModule(); })
+      .subscribe();
+  }catch(err){ console.warn("Realtime indisponivel nesta sessao:",err); versatilleRealtimeChannel=null; }
+}
+function unsubscribeEventRealtime(){
+  if(versatilleRealtimeChannel && supabaseClient?.removeChannel){
+    try{ supabaseClient.removeChannel(versatilleRealtimeChannel); }catch{}
+  }
+  versatilleRealtimeChannel=null;
+}
+async function refreshCurrentModule(){
+  // Refaz a leitura da tela atual sem perder o rascunho da venda do garçom.
+  const section=window.__versatilleCurrentSection;
+  if(!section || section==="sale") return;
+  if(section==="reports" && document.getElementById("reportEventSelect")?.value) await loadEventReport();
+  else if(section==="stock") await loadStockForSelectedEvent();
+  else if(section==="mySales") await loadMySales();
+  else if(section==="organizationDashboard") await loadOrganizationEventData();
+  if(window.currentProfileRole==="ADM") loadAdmKpis();
+}
+
+
 init();
-
-

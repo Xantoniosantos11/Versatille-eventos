@@ -1,12 +1,13 @@
-const CACHE = "versatille-pwa-v20";
+const CACHE = "versatille-pwa-v23";
 const ASSETS = [
   "./",
   "./index.html",
-  "./style.css?v=8",
-  "./app.js?v=28",
+  "./style.css?v=11",
+  "./app.js?v=31",
   "./config.js",
-  "./print-service.js?v=1",
+  "./print-service.js?v=4",
   "./manifest.json",
+  "./logo.png",
   "./icon.svg",
   "./icon-192.png",
   "./icon-512.png"
@@ -15,7 +16,15 @@ const ASSETS = [
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(cache => cache.addAll(ASSETS))
+      .then(async cache => {
+        // A falha de um asset opcional não deve impedir a instalação do shell.
+        await Promise.all(ASSETS.map(async asset => {
+          try {
+            const response = await fetch(asset, { cache: "no-cache" });
+            if (response.ok) await cache.put(asset, response);
+          } catch (_) {}
+        }));
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -40,14 +49,17 @@ self.addEventListener("message", event => {
 
 self.addEventListener("fetch", event => {
   const request = event.request;
+  if (request.method !== "GET") return;
 
-  // For page navigations, prefer the network and fall back to the cached shell.
+  // Navegações usam a versão mais recente quando online e o shell quando offline.
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
         .then(response => {
-          const copy = response.clone();
-          caches.open(CACHE).then(cache => cache.put("./index.html", copy));
+          if (response.ok) {
+            const copy = response.clone();
+            event.waitUntil(caches.open(CACHE).then(cache => cache.put("./index.html", copy)));
+          }
           return response;
         })
         .catch(() => caches.match("./index.html"))
@@ -55,14 +67,16 @@ self.addEventListener("fetch", event => {
     return;
   }
 
-  // Same-origin static assets: cache-first, then network.
-  if (new URL(request.url).origin === self.location.origin) {
-    event.respondWith(
-      caches.match(request).then(cached => cached || fetch(request).then(response => {
+  if (new URL(request.url).origin !== self.location.origin) return;
+
+  // Assets versionados ficam rápidos no cache, com fallback de rede para primeira carga.
+  event.respondWith(
+    caches.match(request).then(cached => cached || fetch(request).then(response => {
+      if (response.ok) {
         const copy = response.clone();
-        caches.open(CACHE).then(cache => cache.put(request, copy));
-        return response;
-      }))
-    );
-  }
+        event.waitUntil(caches.open(CACHE).then(cache => cache.put(request, copy)));
+      }
+      return response;
+    }))
+  );
 });

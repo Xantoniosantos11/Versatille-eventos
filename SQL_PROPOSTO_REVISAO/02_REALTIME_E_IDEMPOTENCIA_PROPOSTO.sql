@@ -1,0 +1,47 @@
+-- =====================================================================
+-- VERSATILLE EVENTOS — REALTIME E IDEMPOTÊNCIA
+-- ESBOÇO NÃO EXECUTÁVEL — NÃO É MIGRAÇÃO
+-- =====================================================================
+-- O banco não foi inspecionado nesta sessão. Este arquivo NÃO deve ser
+-- executado e não autoriza alterar publicação, tabela, índice, RPC ou RLS.
+-- Em particular, não executar ALTER PUBLICATION, ALTER TABLE, CREATE INDEX,
+-- nem adaptar/substituir create_sale_split() sem análise da definição real.
+--
+-- O texto abaixo registra perguntas e opções para uma futura revisão. Não é
+-- implementação e não promete idempotência, retry seguro, sincronização
+-- offline, reserva de estoque ou ausência de vendas duplicadas.
+-- =====================================================================
+
+-- ESBOÇO NÃO EXECUTÁVEL — REALTIME
+-- Verificar primeiro se a publicação supabase_realtime existe, quais tabelas
+-- são publicadas e quais políticas SELECT/RLS já permitem a cada perfil ler
+-- os dados. Só depois avaliar, em separado, a necessidade de publicação de
+-- tabelas específicas. Não adicionar tabelas automaticamente.
+--
+-- Também verificar se replica identity, DELETE e valores antigos são
+-- realmente necessários. Não habilitar replica identity full por padrão.
+
+-- ESBOÇO NÃO EXECUTÁVEL — IDEMPOTÊNCIA
+-- A auditoria de impressão não torna a criação de venda idempotente. Qualquer
+-- client_mutation_id, índice único ou alteração de create_sale_split exigiria:
+--   1. exportar a assinatura e o corpo reais da RPC;
+--   2. mapear regras de estoque, pagamentos, período, autorização e auditoria;
+--   3. decidir o contrato de retry e o comportamento em timeout;
+--   4. testar concorrência e conflito em homologação;
+--   5. obter aprovação antes de qualquer migração.
+--
+-- Não criar coluna, índice, parâmetro ou ON CONFLICT por este arquivo. Não
+-- afirmar que uma tentativa repetida retorna a mesma venda. Sem backend
+-- analisado e testado, timeout deve ser tratado como estado desconhecido para
+-- consulta manual, não como autorização para repetir automaticamente.
+
+-- ESBOÇO NÃO EXECUTÁVEL — ORDEM DE TRABALHO
+-- Backend/schema existente e políticas: inspecionar e aprovar primeiro.
+-- Frontend: somente depois, se necessário, adaptar o contrato real.
+-- Nenhuma mudança em app.js ou print-service.js faz parte desta revisão.
+
+-- Consulte 03_LEITURA_DO_BANCO_REAL.sql. Ele contém apenas SELECTs de
+-- catálogo para inspeção; seus resultados devem ser anexados à revisão.
+-- =====================================================================
+-- FIM: ESBOÇO NÃO EXECUTÁVEL. Nenhuma alteração foi criada ou executada.
+-- =====================================================================

@@ -1,0 +1,15 @@
+# Configuração do projeto Supabase — VERSATILLE EVENTOS
+#
+# verify_jwt = false é uma decisão consciente e compensada: a função valida
+# manualmente o token (auth.getUser) e confirma que quem chama é um ADM ativo
+# antes de qualquer escrita. NÃO remover a validação manual ao alterar esta chave.
+#
+# Deploy (uma vez, com o Supabase CLI instalado e logado no projeto):
+#   supabase functions deploy create-event-seller
+# Variáveis de ambiente necessárias no servidor (nunca no frontend):
+#   SUPABASE_URL, SUPABASE_PUBLISHABLE_KEYS, SUPABASE_SECRET_KEYS
+# (O Supabase injeta SUPABASE_URL automaticamente; as chaves publishable/secret
+#  são lidas pela função como JSON com a chave "default", como já faz o código.)
+
+[functions.create-event-seller]
+verify_jwt = false
