@@ -1951,6 +1951,13 @@ async function openMySales(){
     </div>
     <div id="mySalesDailyControls"></div>
     <div id="mySalesDailyArea"></div>
+    <div id="mySalesPeriodClose" class="card">
+      <div class="eyebrow">PERÍODO ATUAL</div>
+      <div id="mySalesPeriodStatus" class="muted" style="margin:8px 0 12px">Verificando sua liberação...</div>
+      <button id="closeMySellerPeriodBtn" class="danger-btn" type="button" disabled>Fechar meu período</button>
+      <p id="closeMySellerPeriodStatus" class="success" role="status" aria-live="polite"></p>
+      <p id="closeMySellerPeriodError" class="error"></p>
+    </div>
     <div id="mySalesList" class="list">
       <div class="card muted">Carregando vendas...</div>
     </div>
@@ -1961,7 +1968,89 @@ async function openMySales(){
     rebindDashboardButtons();
   };
 
+  document.getElementById("closeMySellerPeriodBtn")?.addEventListener("click", closeMySellerPeriod);
   await loadMySales();
+}
+
+let mySellerCurrentPeriodId = null;
+async function loadMySellerPeriodStatus(user){
+  const statusEl = document.getElementById("mySalesPeriodStatus");
+  const buttonEl = document.getElementById("closeMySellerPeriodBtn");
+  const successEl = document.getElementById("closeMySellerPeriodStatus");
+  const errorEl = document.getElementById("closeMySellerPeriodError");
+  if(!statusEl || !buttonEl) return;
+  mySellerCurrentPeriodId = null;
+  buttonEl.disabled = true;
+  if(successEl) successEl.textContent = "";
+  if(errorEl) errorEl.textContent = "";
+
+  const { data: sellerEvents, error: sellerError } = await supabaseClient
+    .from("event_sellers")
+    .select("event_id,events(id,name,status)")
+    .eq("user_id", user.id)
+    .eq("active", true);
+  if(sellerError){
+    statusEl.textContent = "Não foi possível verificar sua liberação no período.";
+    return;
+  }
+  const openLink = (sellerEvents || []).find(x => x.events?.status === "ABERTO");
+  if(!openLink){
+    statusEl.textContent = "Período encerrado ou indisponível para fechamento.";
+    return;
+  }
+
+  const eventId = openLink.event_id;
+  const now = new Date();
+  const [{ data: periods, error: periodError }, { data: access, error: accessError }] = await Promise.all([
+    supabaseClient.from("event_operating_periods").select("id,period_start,period_end").eq("event_id", eventId),
+    supabaseClient.from("event_seller_period_access").select("period_id,released_at,closed_at").eq("event_id", eventId).eq("seller_id", user.id)
+  ]);
+  if(periodError || accessError){
+    statusEl.textContent = "Não foi possível verificar sua liberação no período.";
+    return;
+  }
+  const accessByPeriod = new Map((access || []).map(a => [a.period_id, a]));
+  const currentPeriod = (periods || []).find(p => {
+    const a = accessByPeriod.get(p.id);
+    return a?.released_at && !a.closed_at && now >= new Date(p.period_start) && now < new Date(p.period_end);
+  });
+  if(!currentPeriod){
+    statusEl.textContent = "Seu período não está liberado no momento.";
+    return;
+  }
+  mySellerCurrentPeriodId = currentPeriod.id;
+  statusEl.textContent = `Liberado para vender em ${openLink.events.name || "evento atual"}.`;
+  buttonEl.disabled = false;
+}
+
+async function closeMySellerPeriod(){
+  const buttonEl = document.getElementById("closeMySellerPeriodBtn");
+  const statusEl = document.getElementById("mySalesPeriodStatus");
+  const successEl = document.getElementById("closeMySellerPeriodStatus");
+  const errorEl = document.getElementById("closeMySellerPeriodError");
+  if(!buttonEl || !mySellerCurrentPeriodId) return;
+  if(!confirm("Fechar seu período atual? Você não poderá realizar novas vendas neste período.")) return;
+
+  const periodId = mySellerCurrentPeriodId;
+  buttonEl.disabled = true;
+  if(successEl) successEl.textContent = "";
+  if(errorEl) errorEl.textContent = "";
+  try{
+    const { data: { user } } = await supabaseClient.auth.getUser();
+    if(!user) throw new Error("Sessão expirada. Faça login novamente.");
+    const { error } = await supabaseClient.rpc("close_seller_period", {
+      p_period_id: periodId,
+      p_seller_id: user.id
+    });
+    if(error) throw error;
+    mySellerCurrentPeriodId = null;
+    if(statusEl) statusEl.textContent = "Período fechado. Você não poderá vender neste período.";
+    if(successEl) successEl.textContent = "Período fechado com sucesso.";
+    if(buttonEl) buttonEl.disabled = true;
+  }catch(err){
+    if(errorEl) errorEl.textContent = err?.message || "Não foi possível fechar seu período.";
+    if(buttonEl && document.contains(buttonEl)) buttonEl.disabled = !mySellerCurrentPeriodId;
+  }
 }
 
 async function loadMySales(){
@@ -1984,6 +2073,7 @@ async function loadMySales(){
     const eventId = sellerEvents[0].event_id;
     setupDailyReport(eventId,"mySalesDailyControls",user.id,true);
   }
+  await loadMySellerPeriodStatus(user);
 
   const { data, error } = await supabaseClient
     .from("sales")
@@ -2017,7 +2107,10 @@ async function loadMySales(){
       .map(i => `${i.quantity}× ${escapeHtml(i.products?.name || "Produto")}`)
       .join(" • ");
 
-    const payment = sale.payments?.[0]?.method || "Pagamento";
+    const paymentParts = (sale.payments || []).filter(p => p && Number(p.amount) > 0);
+    const paymentsText = paymentParts.length
+      ? paymentParts.map(p => `${reportPaymentLabel(p.method)} ${formatMoney(Number(p.amount || 0))}`).join(" • ")
+      : "Pagamento";
     const status = sale.status || "CONFIRMADA";
 
     return `
@@ -2033,7 +2126,7 @@ async function loadMySales(){
         </div>
         <div class="muted" style="margin-top:10px">${items || "Sem itens"}</div>
         <div style="display:flex;justify-content:space-between;margin-top:12px">
-          <span>${escapeHtml(payment)}</span>
+          <span>${escapeHtml(paymentsText)}</span>
           <strong>${formatMoney(sale.total)}</strong>
         </div>
         ${status==="CONFIRMADA" ? `<button class="ghost small-btn" style="margin-top:10px" disabled title="Não repetir sem verificar com o ADM">🖨️ Impressão: verificar com ADM</button>` : ""}
@@ -2785,7 +2878,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=33",
+          "./service-worker.js?v=34",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
