@@ -201,7 +201,7 @@ async function deleteFinishedEventFromApp() {
 
 const cfg = window.SUPABASE_CONFIG;
 
-/* ===== Temas v46 (Premium/Festiva/Clean Clara) =====
+/* ===== Temas v48 (Premium/Festiva/Clean Clara) =====
    Só CSS por variáveis + data-theme na raiz. O seletor vive na topbar
    (FORA do .content), então clearSessionUi nunca o destrói e trocar de
    tema não toca em carrinho/sessão. O index já aplica o tema salvo
@@ -209,15 +209,16 @@ const cfg = window.SUPABASE_CONFIG;
 const THEME_KEY = "versatille_theme";
 const THEME_META = { "a-premium":"#0b0b0d", "b-festiva":"#170b26", "c-clara":"#fff8ec" };
 const THEME_ALIASES = { premium:"a-premium", festiva:"b-festiva", clara:"c-clara" };
+const THEME_DEFAULT = "c-clara";
 function currentTheme(){
   const t = document.documentElement.dataset.theme;
-  return (t==="b-festiva"||t==="c-clara"||t==="a-premium") ? t : "a-premium";
+  return (t==="b-festiva"||t==="c-clara"||t==="a-premium") ? t : THEME_DEFAULT;
 }
 function savedTheme(){
   try{
     const raw = localStorage.getItem(THEME_KEY) || localStorage.getItem("versatille-theme") || "";
     const t = THEME_ALIASES[raw] || raw;
-    return (t==="b-festiva"||t==="c-clara"||t==="a-premium") ? t : "a-premium";
+    return (t==="b-festiva"||t==="c-clara"||t==="a-premium") ? t : THEME_DEFAULT;
   }catch(e){ return currentTheme(); }
 }
 function syncThemeButtons(){
@@ -230,7 +231,7 @@ function syncThemeButtons(){
 }
 function applyTheme(name, persist=true){
   const mapped = THEME_ALIASES[name] || name;
-  const t = (mapped==="b-festiva"||mapped==="c-clara"||mapped==="a-premium") ? mapped : "a-premium";
+  const t = (mapped==="b-festiva"||mapped==="c-clara"||mapped==="a-premium") ? mapped : THEME_DEFAULT;
   document.documentElement.dataset.theme = t;
   if(persist){ try{ localStorage.setItem(THEME_KEY,t); }catch(e){} }
   const meta = document.querySelector('meta[name="theme-color"]');
@@ -3060,7 +3061,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=41",
+          "./service-worker.js?v=42",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);
