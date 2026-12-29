@@ -213,15 +213,53 @@ const userInfo = document.getElementById("userInfo");
 const roleBadge = document.getElementById("roleBadge");
 const panelTitle = document.getElementById("panelTitle");
 const panelSubtitle = document.getElementById("panelSubtitle");
-const admArea = document.getElementById("admArea");
-const sellerArea = document.getElementById("sellerArea");
-const organizationArea = document.getElementById("organizationArea");
-const statusText = document.getElementById("statusText");
-const statusDot = document.querySelector(".dot");
+let admArea = document.getElementById("admArea");
+let sellerArea = document.getElementById("sellerArea");
+let organizationArea = document.getElementById("organizationArea");
+let statusText = document.getElementById("statusText");
+let statusDot = document.querySelector(".dot");
 
 let supabaseClient = null;
 window.supabaseClient = null;
 window.currentProfileRole = null;
+const dashboardContent = document.querySelector(".content");
+const initialDashboardHtml = dashboardContent ? dashboardContent.innerHTML : "";
+function resetSaleState(){
+  saleState = { event: null, products: [], cart: [], splitPayments: [], search: "", category: "TODOS", stockByProduct: {}, pendingMutationId: null, submissionBlocked: false, stockLoaded: false };
+}
+function resetOrganizationState(){
+  organizationState = { events: [], eventId: null };
+}
+function clearSessionUi(){
+  unsubscribeEventRealtime();
+  window.currentProfileRole = null;
+  window.__versatilleCurrentSection = null;
+  window.currentAdminEventId = null;
+  resetSaleState();
+  resetOrganizationState();
+  document.body.classList.remove("sale-page-has-cartbar");
+  if(dashboardContent) dashboardContent.innerHTML = initialDashboardHtml;
+  admArea = document.getElementById("admArea");
+  sellerArea = document.getElementById("sellerArea");
+  organizationArea = document.getElementById("organizationArea");
+  statusText = document.getElementById("statusText");
+  statusDot = document.querySelector(".dot");
+  admArea?.classList.add("hidden");
+  sellerArea?.classList.add("hidden");
+  organizationArea?.classList.add("hidden");
+  userInfo.textContent = "";
+  roleBadge.textContent = "...";
+  panelTitle.textContent = "Bem-vindo";
+  panelSubtitle.textContent = "Carregando...";
+  document.getElementById("admKpis")?.replaceChildren();
+  renderBottomNav(null);
+}
+function sectionAllowedForRole(section, role){
+  if(role === "ADM") return ["events","products","stock","users","reports"].includes(section);
+  if(role === "VENDEDOR") return ["sale","mySales"].includes(section);
+  if(role === "ORGANIZACAO") return section === "organizationDashboard";
+  return false;
+}
 
 function setStatus(text, ok=false){
   statusText.textContent = text;
@@ -235,6 +273,7 @@ function showSetup(){
 }
 
 function showLogin(){
+  clearSessionUi();
   setupScreen.classList.add("hidden");
   loginScreen.classList.remove("hidden");
   dashboardScreen.classList.add("hidden");
@@ -275,15 +314,19 @@ async function loadProfile(user){
 
   if(error){
     loginError.textContent = "Não foi possível carregar o perfil.";
+    clearSessionUi();
     showLogin();
     return;
   }
 
   if(!profile.active){
     loginError.textContent = "Usuário desativado.";
+    clearSessionUi();
     await supabaseClient.auth.signOut();
     return;
   }
+
+  clearSessionUi();
 
   userInfo.textContent = profile.full_name || user.email;
   roleBadge.textContent = profile.role;
@@ -337,12 +380,18 @@ loginForm.addEventListener("submit", async (e)=>{
 });
 
 logoutBtn.addEventListener("click", async ()=>{
-  unsubscribeEventRealtime();
+  clearSessionUi();
   await supabaseClient.auth.signOut();
+  showLogin();
 });
 
 
 async function handleDashboardSection(section){
+  if(!sectionAllowedForRole(section, window.currentProfileRole)){
+    window.__versatilleCurrentSection = null;
+    renderBottomNav(null);
+    return;
+  }
   window.__versatilleCurrentSection=section;
   renderBottomNav(section);
   if(section === "events") await openEvents();
@@ -534,6 +583,13 @@ function escapeHtml(value){
 
 
 // ===== IMPRESSAO E AUDITORIA =====
+function withTimeout(promise, ms, label="Operação"){
+  let timer;
+  const timeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error(`${label} demorou demais e foi cancelada para não travar a venda.`)),ms);
+  });
+  return Promise.race([Promise.resolve(promise),timeout]).finally(()=>clearTimeout(timer));
+}
 async function getSaleForPrint(saleId){
   const {data,error}=await supabaseClient.from("sales").select("id,event_id,seller_id,total,status,created_at,sale_items(quantity,unit_price,products(name)),payments(method,amount)").eq("id",saleId).single();
   if(error) throw error;
@@ -552,17 +608,18 @@ async function getSaleForPrint(saleId){
   return data;
 }
 async function printSaleOriginal(saleId){
-  if(window.currentProfileRole!=="VENDEDOR") return;
-  try{ return await window.VersatillePrinter.printOrder(await getSaleForPrint(saleId),"ORIGINAL"); }
+  if(window.currentProfileRole!=="VENDEDOR") return false;
+  try{
+    const sale=await withTimeout(getSaleForPrint(saleId),8000,"Preparar ficha");
+    return await withTimeout(window.VersatillePrinter.printOrder(sale,"ORIGINAL"),10000,"Imprimir ficha");
+  }
   catch(err){
     if(err?.code==="AUDIT_FAILED_AFTER_PRINT"){
       console.error("printSaleOriginal audit:",err);
-      alert("A ficha pode ter sido enviada, mas a auditoria não foi registrada. Não repita a impressão; chame o ADM para verificar.");
       return "AUDIT_FAILED_AFTER_PRINT";
     }
     
     console.error(err);
-    alert("A venda foi registrada, mas não foi possível preparar a impressão: "+(err.message||err));
     return false;
   }
 }
@@ -1393,7 +1450,7 @@ async function openNewSale(){
   document.getElementById("splitPaymentToggle").addEventListener("change", toggleSplitPaymentUI);
   document.getElementById("addSplitPaymentBtn").addEventListener("click", addSplitPaymentRow);
 
-  saleState = { event: null, products: [], cart: [], splitPayments: [], search: "", category: "TODOS", stockByProduct: {}, pendingMutationId: null, submissionBlocked: false, stockLoaded: false };
+  resetSaleState();
   renderSplitPayments();
 
   const eventResult = await getSellerEvent();
@@ -1795,23 +1852,27 @@ async function confirmSale(){
 
     const saleId = typeof data === "string" ? data : data?.id;
 
-    let printMessage="";
-    if(saleId && window.currentProfileRole==="VENDEDOR"){
-      try{
-        const printed=await printSaleOriginal(saleId);
-        printMessage=printed==="AUDIT_FAILED_AFTER_PRINT" ? "\n⚠️ Ficha pode ter sido enviada, mas a auditoria não foi registrada. Não repita; chame o ADM." : printed===false ? "\n⚠️ Venda salva, mas a ficha não foi enviada para impressão." : "\n🧾 Ficha preparada para impressão.";
-      }catch(err){
-        console.error("printSaleOriginal:",err);
-        printMessage="\n⚠️ Venda salva, mas houve falha ao preparar a ficha.";
-      }
-    }
-
-    alert(`Venda registrada com sucesso!${saleId ? `\nPedido registrado.` : ""}${printMessage}`);
-
+    // A venda já foi gravada pela RPC. Confirmação, limpeza e reabilitação
+    // dos botões vêm primeiro; impressão é efeito colateral posterior e
+    // nunca pode bloquear nem desfazer esse sucesso.
     saleState.cart = [];
     saleState.splitPayments = [];
     renderSaleCart();
     renderSplitPayments();
+    error.textContent = "";
+    alert(`Venda registrada com sucesso!${saleId ? `\nPedido registrado.` : ""}`);
+    if(saleId && window.currentProfileRole==="VENDEDOR"){
+      printSaleOriginal(saleId).then(printed=>{
+        if(printed==="AUDIT_FAILED_AFTER_PRINT"){
+          error.textContent="Venda registrada. A auditoria da ficha falhou; não repita a impressão e chame o ADM.";
+        }else if(printed===false){
+          error.textContent="Venda registrada. Não foi possível preparar a ficha de impressão.";
+        }
+      }).catch(err=>{
+        console.error("printSaleOriginal background:",err);
+        error.textContent="Venda registrada. Não foi possível preparar a ficha de impressão.";
+      });
+    }
 
   } finally {
     button.disabled = saleState.submissionBlocked;
@@ -2649,7 +2710,7 @@ async function setupDailyReport(eventId, targetId, sellerId=null, sellerMode=fal
     window.addEventListener("load", async () => {
       try {
         const registration = await navigator.serviceWorker.register(
-          "./service-worker.js?v=27",
+          "./service-worker.js?v=28",
           { scope: "./" }
         );
         console.log("Versatille PWA: Service Worker registrado.", registration.scope);

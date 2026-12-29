@@ -43,10 +43,19 @@
   }
 
   function browserPrint(title,body){
-    const w=window.open('','_blank','width=420,height=720');
+    let w=null;
+    try{ w=window.open('','_blank','width=420,height=720'); }catch{ return false; }
     if(!w) return false;
-    w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;margin:0;padding:10px;background:#fff;color:#000}.ticket{width:100%;max-width:360px;margin:auto;font-size:14px;line-height:1.45}.center{text-align:center}.bold{font-weight:700}.line{padding:3px 0}hr{border:0;border-top:1px dashed #000;margin:9px 0}.card{border:0!important;box-shadow:none!important}@media print{body{padding:0}}</style></head><body>${body}</body></html>`);
-    w.document.close(); w.focus(); setTimeout(()=>w.print(),180); return true;
+    try{
+      w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;margin:0;padding:10px;background:#fff;color:#000}.ticket{width:100%;max-width:360px;margin:auto;font-size:14px;line-height:1.45}.center{text-align:center}.bold{font-weight:700}.line{padding:3px 0}hr{border:0;border-top:1px dashed #000;margin:9px 0}.card{border:0!important;box-shadow:none!important}@media print{body{padding:0}}</style></head><body>${body}</body></html>`);
+      w.document.close();
+      try{ w.focus(); }catch{}
+      setTimeout(()=>{ try{ if(!w.closed) w.print(); }catch{} },180);
+      return true;
+    }catch{
+      try{ if(!w.closed) w.close(); }catch{}
+      return false;
+    }
   }
 
   // Só accepted===true é sucesso da ponte. confirmed não é confirmação presumida.
