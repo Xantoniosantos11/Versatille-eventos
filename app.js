@@ -1438,7 +1438,7 @@ async function openNewSale(){
       </div>
 
       <button id="confirmSale" class="primary" type="button">Confirmar venda</button>
-      <p id="saleSubmitStatus" class="success" role="status" aria-live="polite"></p>
+      <p id="saleSubmitStatus" class="success sale-submit-status" role="status" aria-live="polite"></p>
       <p id="saleSubmitError" class="error"></p>
     </div>
 
@@ -1466,6 +1466,7 @@ async function openNewSale(){
 
   resetSaleState();
   renderSplitPayments();
+  syncSaleConfirmButtons();
 
   const eventResult = await getSellerEvent();
   // Se a sessão caiu durante o await (ex.: token inválido -> SIGNED_OUT ->
@@ -1490,6 +1491,7 @@ async function openNewSale(){
     const formErr=document.getElementById("saleFormError"); if(formErr) formErr.textContent = eventResult.error.message;
     const addBtn=document.getElementById("addSaleItem"); if(addBtn) addBtn.disabled = true;
     const confirmBtn=document.getElementById("confirmSale"); if(confirmBtn) confirmBtn.disabled = true;
+    const barConfirmBtn=document.getElementById("saleCartBarConfirm"); if(barConfirmBtn) barConfirmBtn.disabled = true;
     return;
   }
 
@@ -1613,6 +1615,23 @@ function renderCartBar(){
   itemsEl.textContent=`${count} item(ns) no pedido`;
   bar.classList.toggle("hidden",!saleState.cart.length);
   document.body.classList.toggle("sale-page-has-cartbar",saleState.cart.length>0);
+  syncSaleConfirmButtons();
+}
+
+function syncSaleConfirmButtons(){
+  const hasItems = saleState.cart.length > 0;
+  const confirmBtn = document.getElementById("confirmSale");
+  const barBtn = document.getElementById("saleCartBarConfirm");
+  if(confirmBtn && !confirmBtn.classList.contains("btn-loading")){
+    confirmBtn.disabled = !hasItems || saleState.submissionBlocked;
+    confirmBtn.classList.toggle("is-empty-cart", !hasItems);
+    confirmBtn.setAttribute("aria-disabled", String(!hasItems || saleState.submissionBlocked));
+  }
+  if(barBtn && !barBtn.classList.contains("btn-loading")){
+    barBtn.disabled = !hasItems || saleState.submissionBlocked;
+    barBtn.classList.toggle("is-empty-cart", !hasItems);
+    barBtn.setAttribute("aria-disabled", String(!hasItems || saleState.submissionBlocked));
+  }
 }
 
 async function refreshSaleStockAfterSale(state, grid){
@@ -1816,7 +1835,7 @@ function renderSplitPaymentSummary() {
   const received=saleState.splitPayments.reduce((a,p)=>a+Number(String(p.amount).replace(",",".")||0),0);
   const diff=Number((total-received).toFixed(2));
   let text;
-  if(Math.abs(diff)<0.005) text=`<strong>Recebido: ${formatMoney(received)}</strong><br>✅ Pagamento completo`;
+  if(Math.abs(diff)<0.005) text=`<strong>Recebido: ${formatMoney(received)}</strong><br><span class="success-check" aria-hidden="true"></span> Pagamento completo`;
   else if(diff>0) text=`<strong>Recebido: ${formatMoney(received)}</strong><br>⚠️ Falta ${formatMoney(diff)}`;
   else text=`<strong>Recebido: ${formatMoney(received)}</strong><br>⚠️ Excedente de ${formatMoney(Math.abs(diff))}`;
   summary.innerHTML=`<div>Venda: <strong>${formatMoney(total)}</strong></div>${text}`;
@@ -1920,7 +1939,7 @@ async function confirmSale(){
     saleState.stockByProduct = {};
     renderSaleCart();
     renderSplitPayments();
-    if(statusEl) statusEl.textContent = "Venda registrada com sucesso! Pedido registrado.";
+    if(statusEl) statusEl.innerHTML = `<span class="success-check" aria-hidden="true"></span> Venda registrada com sucesso! Pedido registrado.`;
     error.textContent = "";
     refreshSaleStockAfterSale(saleState,document.getElementById("saleProductGrid"));
     if(saleId && window.currentProfileRole==="VENDEDOR"){
@@ -1934,11 +1953,12 @@ async function confirmSale(){
     }
 
   } finally {
-    button.disabled = saleState.submissionBlocked;
+    button.disabled = saleState.submissionBlocked || !saleState.cart.length;
     button.classList.remove("btn-loading");
     button.textContent = "Confirmar venda";
     const barButton2 = document.getElementById("saleCartBarConfirm");
-    if(barButton2){ barButton2.disabled=saleState.submissionBlocked; barButton2.classList.remove("btn-loading"); barButton2.textContent="Confirmar"; }
+    if(barButton2){ barButton2.disabled=saleState.submissionBlocked || !saleState.cart.length; barButton2.classList.remove("btn-loading"); barButton2.textContent="Confirmar"; }
+    syncSaleConfirmButtons();
   }
 }
 
