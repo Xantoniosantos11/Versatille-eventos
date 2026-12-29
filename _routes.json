@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "include": [
+    "/*.js", "/*.mjs", "/*.cjs", "/*.css", "/*.png", "/*.jpg", "/*.jpeg",
+    "/*.gif", "/*.webp", "/*.svg", "/*.ico", "/*.json", "/*.webmanifest",
+    "/*.woff", "/*.woff2", "/*.ttf", "/*.map"
+  ],
+  "exclude": [
+    "/app.js", "/print-service.js", "/style.css", "/config.js",
+    "/service-worker.js", "/icon.svg", "/manifest.json", "/logo.png",
+    "/icon-192.png", "/icon-512.png"
+  ]
+}
