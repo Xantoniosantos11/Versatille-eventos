@@ -582,6 +582,9 @@ async function loadProfile(user){
     panelSubtitle.textContent = "Registre vendas do evento com seu usuário individual.";
   }
 
+  // Sentry (R4): evento ativo só pelo id (nunca nome de usuário/evento).
+  try{ window.__VE_SENTRY__ && window.__VE_SENTRY__.setEventId && window.__VE_SENTRY__.setEventId((window.saleState && window.saleState.event && window.saleState.event.id) || null); }catch(e){}
+
   renderBottomNav(null);
   admArea.classList.toggle("hidden", profile.role !== "ADM");
   if(profile.role === "ADM") loadAdmKpis();
@@ -686,8 +689,21 @@ loginForm.addEventListener("submit", async (e)=>{
   const password = document.getElementById("password").value;
   const email = login.includes("@") ? login : `${login}@login.versatille-eventos.local`;
 
-  const {error} = await supabaseClient.auth.signInWithPassword({email,password});
-  if(error) loginError.textContent = "E-mail ou senha inválidos.";
+  // Sentry (medição R7): login medido do submit; captura só exceção/rede
+  // inesperada, nunca credencial. Fluxo e mensagens seguem idênticos.
+  const veSentry = window.__VE_SENTRY__;
+  try{
+    const authResult = await (veSentry && veSentry.measure ? veSentry.measure("login.to_panel", () => supabaseClient.auth.signInWithPassword({email,password})) : supabaseClient.auth.signInWithPassword({email,password}));
+    const error = authResult && authResult.error;
+    if(error){
+      loginError.textContent = "E-mail ou senha inválidos.";
+      if(/network|fetch|timeout|timed out|aborted|gateway|502|503|504|connection|offline/i.test(String(error.message||"")))
+        veSentry && veSentry.captureNamed && veSentry.captureNamed("login_network_error", "login");
+    }
+  }catch(err){
+    loginError.textContent = "E-mail ou senha inválidos.";
+    veSentry && veSentry.captureNamed && veSentry.captureNamed("login_exception", "login");
+  }
 });
 
 createAccountBtn?.addEventListener("click", ()=>showSignup());
@@ -731,6 +747,14 @@ signupForm?.addEventListener("submit", async (e)=>{
     result = invoked.data; fnError = invoked.error;
   }catch(err){ fnError = err; }
   if(fnError || !result?.success){
+    // Sentry (R5): falha da Edge só como exceção/5xx/timeout — nunca o payload
+    // (nome/usuário/senha de cadastro jamais entram no evento).
+    try{
+      const st = Number((fnError && (fnError.status || fnError.code)) || 0);
+      const amb = /network|fetch|timeout|timed out|aborted|gateway|502|503|504|connection|offline/i.test(String((fnError && fnError.message) || ""));
+      if(st >= 500 || amb) window.__VE_SENTRY__ && window.__VE_SENTRY__.captureNamed && window.__VE_SENTRY__.captureNamed(amb ? "create_event_seller_timeout" : "create_event_seller_5xx", "signup-edge");
+      else if(fnError && !result) window.__VE_SENTRY__ && window.__VE_SENTRY__.captureNamed && window.__VE_SENTRY__.captureNamed("create_event_seller_exception", "signup-edge");
+    }catch(e){}
     let message = "Não foi possível criar a conta. Confira os dados e tente de novo.";
     try{
       if(fnError?.context){ const b = await fnError.context.json(); if(b?.error) message = b.error; }
@@ -2453,6 +2477,15 @@ async function confirmSale(){
         error.textContent="A confirmação não teve resposta confiável. Toque em Confirmar venda novamente para verificar com segurança — se já registrou, não duplica.";
       } else {
         error.textContent = rpcError.message || "Não foi possível registrar a venda.";
+        // Sentry (R5): só 5xx/timeout inesperado vira evento — sem payload,
+        // sem valor de venda, sem nome de garçom. 4xx de negócio segue só na tela.
+        try{
+          const st = Number(rpcError.status || rpcError.code || 0);
+          if(st >= 500) window.__VE_SENTRY__ && window.__VE_SENTRY__.captureNamed && window.__VE_SENTRY__.captureNamed("create_sale_5xx", "sale", saleState.event && saleState.event.id);
+        }catch(e){}
+      }
+      if(ambiguous){
+        try{ window.__VE_SENTRY__ && window.__VE_SENTRY__.captureNamed && window.__VE_SENTRY__.captureNamed("create_sale_timeout", "sale", saleState.event && saleState.event.id); }catch(e){}
       }
       return;
     }

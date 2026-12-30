@@ -210,6 +210,12 @@
   <nav id="bottomNav" class="bottom-nav" aria-label="Navegação principal"></nav>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js?v=2"></script>
+  <!-- Sentry (R1/R2/R3): bundle local pinado + config gerada no build.
+       Sem DSN no ambiente, o app roda sem monitoramento (harness/local). -->
+  <script src="assets/vendor/sentry-bundle.min.js" integrity="sha384-RE5zdlMJUBdyquTiyCZW0j6sWn+XKiEyzE19Cw6EFoMiLEoYhBn/Hf2gGaHCSkjy" crossorigin="anonymous"></script>
+  <script src="sentry-config.js"></script>
+  <script src="sentry.js"></script>
+  <script>try{window.__VE_SENTRY__&&window.__VE_SENTRY__.init();window.__VE_SENTRY__&&window.__VE_SENTRY__.syntheticTest();}catch(e){}</script>
   <script src="print-service.js?v=6"></script>
   <script src="vendor/html-to-image.min.js?v=1"></script>
   <script src="app.js?v=52"></script>

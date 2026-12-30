@@ -1,0 +1,11 @@
+{
+  "name": "versatille-eventos",
+  "version": "52.0.0",
+  "private": true,
+  "description": "Versatille Eventos — PWA de gestão de vendas em eventos (v52 + Sentry front).",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/inject-sentry.mjs"
+  },
+  "engines": { "node": ">=18" }
+}

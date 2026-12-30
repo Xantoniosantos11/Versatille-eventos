@@ -1,10 +1,14 @@
 const CACHE = "versatille-pwa-v46";
+const CACHE = "versatille-pwa-v47";
 const ASSETS = [
   "./",
   "./index.html",
   "./style.css?v=17",
   "./app.js?v=52",
   "./config.js?v=2",
+  "./assets/vendor/sentry-bundle.min.js",
+  "./sentry-config.js",
+  "./sentry.js",
   "./print-service.js?v=6",
   "./vendor/html-to-image.min.js?v=1",
   "./manifest.json?v=3",
