@@ -1,4 +1,3 @@
-const CACHE = "versatille-pwa-v46";
 const CACHE = "versatille-pwa-v47";
 const ASSETS = [
   "./",
